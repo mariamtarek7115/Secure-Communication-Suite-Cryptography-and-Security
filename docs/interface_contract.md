@@ -273,6 +273,24 @@ def rotate_keys(db: Session, username: str, password: str) -> bytes
     Returns the new public key PEM."""
 ```
 
+**Opening messages sent before a rotation.** Each stored message records the ids of the
+keys used (`messages.sender_key_id`, `messages.recipient_key_id`, section 7). Use these
+functions to store and fetch them:
+
+```python
+def get_active_key_id(db: Session, username: str) -> int
+    """Id of the user's active key. Store it with each message when sending.
+    Raises KeyNotFoundError."""
+
+def get_public_key_by_id(db: Session, key_id: int) -> bytes
+    """Public key PEM of any key, active or not (verifies old signatures).
+    Raises KeyNotFoundError."""
+
+def get_private_key_by_id(username: str, key_id: int) -> bytes
+    """One of the user's unlocked private keys, active or not (decrypts old messages).
+    Raises KeyNotFoundError if not unlocked or the key is not the user's."""
+```
+
 ---
 
 ## 6. Authentication: `app/authentication/auth_module.py` *(Habiba)*
@@ -311,7 +329,7 @@ Minimum tables in `models.py`:
 |---|---|
 | `users` | `id`, `username` (unique), `password_hash`, `created_at` |
 | `keys` | `id`, `user_id`, `public_key_pem`, `encrypted_private_key`, `fingerprint`, `is_active`, `created_at` |
-| `messages` | `id`, `message_id` (unique), `sender`, `recipient`, `timestamp`, `payload_json` (the full `EncryptedMessage`), `created_at` |
+| `messages` | `id`, `message_id` (unique), `sender`, `recipient`, `timestamp`, `payload_json` (the full `EncryptedMessage`), `sender_key_id`, `recipient_key_id` (the `keys.id` used, see section 5.2), `created_at` |
 
 ---
 
