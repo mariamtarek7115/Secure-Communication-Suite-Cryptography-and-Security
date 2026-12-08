@@ -139,6 +139,9 @@ export const api = {
 
   // --- Security dashboard (Lujy) ---
   getStats: () => request('/dashboard/stats'),
+  getAttacks: () => request('/dashboard/attacks'),
+  // Runs one simulated attack on a demo message: { accepted, error, detected_by, ... }
+  runTamperDemo: (attack) => request('/dashboard/tamper-demo', { method: 'POST', body: { attack } }),
 
   health: () => request('/health', { auth: false }),
 }
