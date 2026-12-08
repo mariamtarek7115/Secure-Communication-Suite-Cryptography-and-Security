@@ -3,22 +3,27 @@
 <!--
 OWNER: Lujy
 PHASE QUESTION ANSWERED: Phase 2 Q3: How does the hashing module ensure data integrity?
-SOURCE: backend/app/crypto/hashing_module.py, integrity_module.py,
-        tests/test_hashing.py, tests/test_integrity.py
-TODO before submission: update the test counts if tests are added, and replace the
-integration paragraph in "Testing" with the final CI run once all branches are merged.
+SOURCE: backend/app/crypto/hashing_module.py, integrity_module.py, app/security_log.py,
+        app/api/dashboard_routes.py, frontend/src/pages/DashboardPage.jsx,
+        tests/test_hashing.py, test_integrity.py, test_security_log.py, test_dashboard.py
+TODO before submission: re-check the test counts (93 module tests, 407 in the integrated
+suite on Dec 8) against the final CI run on main, and update them if tests were added.
 -->
 
 ### Overview
 
 The hashing and integrity module ensures that a message is received exactly as it was
 sent, that each public key can be identified reliably, and that a captured message
-cannot be delivered a second time. It consists of two files:
+cannot be delivered a second time. It also makes these checks visible to users through a
+security dashboard. It consists of two cryptographic files and two supporting files:
 
 - `hashing_module.py` provides the primitives: SHA-256 digests [4], HMAC-SHA-256 [5] and
   public key fingerprints.
 - `integrity_module.py` applies them to messages: it checks each message's content hash
   and rejects replayed or expired messages.
+- `security_log.py` records security events, such as rejected messages and failed logins.
+- `dashboard_routes.py` and the *Security dashboard* page present the events and run a
+  live tampering demonstration.
 
 The module is used by three other modules. The hybrid encryption pipeline (Section 5.2)
 calls it to compute and verify content hashes, to block replays and to report the
@@ -40,7 +45,7 @@ Table 5.3.1 lists the public functions; their exact signatures are defined in th
 interface contract (`docs/interface_contract.md`, Sections 4.3 and 4.4).
 
 | Function | Purpose |
-|---|---|
+|------------------------------|------------------------------------------|
 | `sha256(data)`, `sha256_hex(data)` | SHA-256 digest as 32 raw bytes or 64 hexadecimal characters |
 | `verify_hash(data, expected_hex)` | Recompute and compare a digest in constant time |
 | `hmac_sha256(key, data)`, `verify_hmac(key, data, tag)` | Create and check a keyed message authentication code |
@@ -78,7 +83,7 @@ computed over the same signing payload with the sender's private key, which the 
 does not have. The suite therefore provides integrity in three layers:
 
 | Layer | Check | Detects | Who can forge it |
-|---|---|---|---|
+|------|------------------------|------------------------|------------------------|
 | 1 | SHA-256 content hash | Any change, including accidental corruption | Anyone (no key needed) |
 | 2 | RSA-PSS signature over the same payload | Any deliberate change to any field | Only the holder of the sender's private key |
 | 3 | AES-GCM authentication tag | Any change to the ciphertext | Only a holder of the session key |
@@ -169,10 +174,45 @@ identifier of a genuine message still in transit. The forgery would be rejected 
 signature check, but its identifier would already be recorded, so the genuine message
 would then be rejected as a replay.
 
+### Security Dashboard and Event Log
+
+Integrity checks normally work invisibly: a rejected message simply never appears. The
+security dashboard makes them observable, which serves both users and the demonstration
+of the project.
+
+**Security event log.** `security_log.py` keeps a record of security-relevant events. The
+modules that perform checks report their outcomes: a message that passes every check, a
+message rejected by a specific check, a failed or successful login, and a key rotation.
+Rejections are classified automatically from the exception raised, so the log shows not
+only *that* a message was rejected but *which* check stopped it. The log follows the
+suite's rule that secrets are never logged: an event holds only its type, time, username,
+message identifier and a short fixed description, never keys, tokens or message content.
+It is thread-safe and keeps the 500 most recent events in memory, while totals per event
+type are kept since the server started.
+
+**Dashboard.** The *Security dashboard* page shows:
+
+- totals of messages verified and rejected, and the numbers of users, active keys and
+  stored messages;
+- the number of messages blocked by each check: content hash, signature, replay guard,
+  time window and decryption;
+- the logged-in user's most recent security events. Each user sees only their own events,
+  so the log does not reveal who else is communicating.
+
+**Live tampering demonstration.** The dashboard can run twelve attacks against a real
+message. For each run, the server encrypts, hashes and signs a fresh message between two
+throwaway demonstration users, applies the chosen attack, and passes the result through
+the unmodified receive pipeline. The page then shows the field that was changed, its
+original and received values, whether the message was accepted, and which check rejected
+it. A *Run all attacks* button runs the whole set and confirms that each attack was stopped
+by the intended check. The attacks and their results are analysed in Section 6.4. The
+demonstration never uses real users' keys or messages, and every run is itself recorded in
+the security log.
+
 ### Design Decisions
 
 | Decision | Alternative rejected | Rationale |
-|---|---|---|
+|------------------------|------------------------|------------------------------------|
 | SHA-256 | MD5 (allowed by the specification) | MD5 has practical collision attacks [28] |
 | Constant-time comparison of every hash and tag | `==` comparison | Prevents timing attacks [31] |
 | Hash covers header and encrypted content | Hash of the ciphertext only | Changes to the sender, recipient or timestamp are also detected |
@@ -182,23 +222,28 @@ would then be rejected as a replay.
 | Message identifier plus time window | Identifier only, or timestamp only | Bounded memory and no replays inside the window |
 | Atomic check-and-record under a lock | Separate check and record steps | Concurrent copies of a message cannot both be accepted |
 | Verification functions return `False` for malformed input | Raising an exception | Callers handle "invalid" in one place; untrusted input cannot crash the check |
+| Event log records outcomes only, never content | Logging full requests | Logs are a common source of leaked secrets |
+| Each user sees only their own events | A global event list | Would reveal who communicates with whom |
+| Tampering demo uses throwaway demo keys | Tampering with real messages | The demonstration cannot affect real users |
 
 : Table 5.3.3: Design decisions
 
 ### Testing
 
-The module is covered by 53 automated tests written with pytest: 27 for
-`hashing_module.py` and 26 for `integrity_module.py`. All tests pass. Table 5.3.4 groups
-them by purpose.
+The module is covered by 93 automated tests written with pytest: 27 for
+`hashing_module.py`, 26 for `integrity_module.py`, 16 for `security_log.py` and 24 for the
+dashboard routes. All tests pass. Table 5.3.4 groups them by purpose.
 
 | Group | Tests | What is verified |
-|---|---|---|
+|------------------|------|------------------------------------------------------|
 | SHA-256 | 3 | Known-answer vectors from FIPS 180 [4], output format, one-bit input change |
 | Hash verification | 8 | Correct hash accepted (case-insensitive); wrong, truncated, empty, non-hexadecimal and missing values rejected; modified data rejected |
 | HMAC | 10 | Known-answer vector from RFC 4231; round trip; wrong key, modified data, modified tag, malformed tags and empty key rejected |
 | Fingerprints | 6 | Format; equal to SHA-256 of the DER key decoded independently; unaffected by line endings; private key gives the public key's fingerprint; different keys differ; invalid keys rejected |
 | Tampering | 12 | One-byte change to the encrypted key, nonce, ciphertext or tag; change to the sender, recipient, timestamp or identifier; modified hash: all rejected with `IntegrityError` |
 | Replay protection | 14 | First delivery accepted; replay rejected; timestamps outside the window rejected and not recorded; window boundaries; expired identifiers forgotten; concurrent replays |
+| Security event log | 16 | Ordering, per-user filtering, bounded size, truncation, mapping of each exception to its event type, 2,000 concurrent records counted exactly |
+| Dashboard | 24 | Login required on every route; statistics; behaviour when the database is unavailable; each of the 12 attacks rejected by the intended check; the unmodified message accepted and decrypted |
 
 : Table 5.3.4: Hashing and integrity module tests
 
@@ -214,15 +259,20 @@ Three techniques strengthen these results:
   message. Exactly one is accepted and nineteen are rejected, which confirms that the
   check and the recording are atomic.
 
-**Integration.** With the hybrid encryption, block cipher and key management modules
-merged, the complete backend test suite (328 tests) passes. The attack simulations of
-Section 5.2 then run against this module's real functions: tampering with any field of a
-real encrypted message is detected, and replayed and expired messages are rejected.
+**Integration.** With all modules integrated, the complete backend test suite (407
+tests) passes. The attack simulations of Section 5.2 then run against this module's real
+functions: tampering with any field of a real encrypted message is detected, and replayed
+and expired messages are rejected. An end-to-end run through the HTTP interface (register,
+log in, run a tampering demonstration, read the statistics, log out) confirmed that the
+dashboard works with real accounts and is refused after logout.
 
 ### Limitations
 
 - **The content hash is not authentication.** As explained above, it detects corruption
   only; protection against deliberate tampering depends on the signature check.
+- **The event log is held in memory.** Like the replay cache, it is cleared when the
+  server restarts, so it supports monitoring and demonstration rather than a permanent
+  audit trail.
 - **The replay cache is held in memory.** Restarting the server clears it, so a message
   received shortly before a restart could be accepted once more within its time window.
   Storing seen identifiers in the database would remove this gap.
