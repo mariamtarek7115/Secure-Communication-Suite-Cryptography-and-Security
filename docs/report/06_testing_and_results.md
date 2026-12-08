@@ -19,7 +19,7 @@ TARGET: 3 to 4 pages.
 ## Security Test Results: Attack Simulations
 
 <!--
-AUTHOR: Lujy (security test analysis), agreed with Mariam Ibrahim (chapter owner).
+AUTHOR: Lujy (security test analysis, per the work plan). Mariam Ibrahim (chapter owner) to review.
 SOURCE: test_hybrid.py, test_rsa.py, test_aes.py, test_hashing.py, test_integrity.py,
         test_key_management.py, test_auth.py, test_dashboard.py.
 TODO before submission: re-run the full suite on main after the final merge and confirm
