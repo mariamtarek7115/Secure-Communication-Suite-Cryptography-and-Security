@@ -15,7 +15,7 @@ change a signature in code without updating this file in the same PR.
 |---|---|---|---|
 | Mariam Tarek | `rsa_module.py`, `hybrid_crypto.py`, `schemas.py`, `exceptions.py` | Architecture, integration, presentation | Message details |
 | Mariam Ibrahim | `aes_module.py`, `encryption_worker.py` | Test lead / CI | Crypto playground |
-| Lujy | `hashing_module.py`, `integrity_module.py` | Report editor, literature survey | Security dashboard |
+| Lujy | `hashing_module.py`, `integrity_module.py`, `security_log.py` | Report editor, literature survey | Security dashboard |
 | Jana | `key_management/`, `database/` | Database owner | My Keys |
 | Habiba | `authentication/`, `frontend/src/components/`, `services/api.js` | Frontend lead | Login / Register |
 | Nada | `communication/`, HTTPS setup | Deployment, traffic capture | Chat |
@@ -231,6 +231,36 @@ class EncryptionWorker(threading.Thread):
 Unlike the skeleton, the worker does **not** keep one AES key and cipher object for all
 messages: every message gets a fresh session key and nonce via `encrypt_message()`.
 
+### 4.7 `app/security_log.py`: security event log *(Lujy)*
+
+Feeds the security dashboard. Not a crypto module, but every module that verifies
+something should report the outcome here. One shared instance: `security_log`.
+
+```python
+class EventType(str, Enum):
+    MESSAGE_VERIFIED, INTEGRITY_FAILED, SIGNATURE_FAILED, REPLAY_BLOCKED,
+    EXPIRED_BLOCKED, DECRYPTION_FAILED, CRYPTO_ERROR,
+    LOGIN_SUCCESS, LOGIN_FAILED, KEY_ROTATED, TAMPER_DEMO
+
+security_log.record(event_type, *, username=None, message_id=None, detail="") -> SecurityEvent
+security_log.record_crypto_failure(exc, *, username=None, message_id=None) -> SecurityEvent
+    """Picks the event type from the CryptoError subclass."""
+security_log.recent(limit=20, username=None) -> list[SecurityEvent]   # newest first
+security_log.counts() -> dict[str, int]
+```
+
+**Who records what:**
+
+| Owner | Where | Events |
+|---|---|---|
+| Nada | `communication.open_message()` | `MESSAGE_VERIFIED` on success; `record_crypto_failure(exc)` on any `CryptoError` (then re-raise) |
+| Habiba | `authenticate_user()` | `LOGIN_SUCCESS`, `LOGIN_FAILED` (with the username tried) |
+| Jana | `rotate_keys()` | `KEY_ROTATED` |
+| Lujy | `dashboard_routes` | `TAMPER_DEMO` |
+
+**Never** put keys, passwords, tokens or plaintext in an event. `detail` is a short
+fixed text written by the developer. The log is in memory (newest 500 events).
+
 ---
 
 ## 5. Key management: `app/key_management/` *(Jana)*
@@ -351,7 +381,9 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 | POST | `/api/messages/send` | `{recipient, plaintext}` | `EncryptedMessage` | yes |
 | GET | `/api/messages/inbox` | none | `list[EncryptedMessage]` | yes |
 | GET | `/api/messages/{message_id}` | none | `{encrypted: EncryptedMessage, decrypted: DecryptedMessage \| null, error: str \| null}` | yes |
-| GET | `/api/dashboard/stats` | none | counts and recent activity | yes |
+| GET | `/api/dashboard/stats` | none | `{database: {users, active_keys, messages}, events: {type: count}, messages_verified, messages_rejected, recent_events: list[SecurityEvent]}` (only the caller's events) | yes |
+| GET | `/api/dashboard/attacks` | none | `list[{attack, title, description, expected_error, expected_check}]` | yes |
+| POST | `/api/dashboard/tamper-demo` | `{attack}` | `{attack, title, description, tampered_field, original_value, tampered_value, accepted, error, detected_by, expected_error, behaved_as_expected, decrypted_plaintext}` | yes |
 | WS | `/ws?token=<token>` | none | pushes `EncryptedMessage` JSON | yes |
 
 `GET /api/messages/{message_id}` feeds the **message details panel**: when a check
