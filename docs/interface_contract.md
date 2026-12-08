@@ -192,8 +192,8 @@ def decrypt_message(
     sender_public_key_pem: bytes,
     replay_guard: ReplayGuard,
 ) -> DecryptedMessage
-    """Raises IntegrityError, InvalidSignatureError, ReplayError,
-    ExpiredMessageError or DecryptionError."""
+    """Raises CryptoError (unsupported version/algorithms), IntegrityError,
+    InvalidSignatureError, ReplayError, ExpiredMessageError or DecryptionError."""
 ```
 
 **Send pipeline** (order matters):
@@ -207,6 +207,7 @@ def decrypt_message(
 
 **Receive pipeline** (verify *before* decrypt; cheapest checks first):
 
+0. `version` and `algorithms` must equal what v1 supports → `CryptoError` (blocks downgrades)
 1. `check_content_hash(message)` → `IntegrityError`
 2. `rsa_verify(sender_public_key_pem, payload, signature)` → `InvalidSignatureError`
 3. `replay_guard.check_and_record(message_id, timestamp)` → `ReplayError` / `ExpiredMessageError`
