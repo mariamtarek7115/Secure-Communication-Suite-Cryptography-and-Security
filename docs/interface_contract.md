@@ -345,8 +345,28 @@ def create_access_token(username: str) -> str
 
 def get_username_from_token(token: str) -> str
     """Verifies the HMAC tag with verify_hmac() and checks expiry.
-    Raises AuthenticationError if the token is invalid or expired."""
+    Raises AuthenticationError if the token is invalid, expired or revoked."""
+
+def revoke_token(token: str) -> None
+    """Logout: the token is rejected from now on, even before it expires (in-memory list)."""
 ```
+
+**Token payload** (JSON, base64url): `{"sub", "iat", "exp", "jti"}`. `jti` is a random id so a
+single token can be revoked. **Login lockout:** 5 failed logins for a username within 15
+minutes lock it for 5 minutes (`AuthenticationError`, same for unknown usernames).
+
+**Protecting a route** (`app/authentication/dependencies.py`): every protected route takes
+the username from this dependency. It raises `AuthenticationError` (401) for a missing,
+invalid, expired or revoked token.
+
+```python
+from app.authentication.dependencies import get_current_username
+
+@router.get("/inbox")
+def inbox(username: str = Depends(get_current_username)): ...
+```
+
+Nada's WebSocket checks `?token=` with `get_username_from_token()` directly.
 
 ---
 
@@ -393,8 +413,9 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 | Method | Path | Body | Response | Auth |
 |---|---|---|---|---|
 | POST | `/api/auth/register` | `{username, password}` | `{username, fingerprint}` | no |
-| POST | `/api/auth/login` | `{username, password}` | `{access_token, token_type}` | no |
-| POST | `/api/auth/logout` | none | `{ok}` | yes |
+| POST | `/api/auth/login` | `{username, password}` | `{access_token, token_type, expires_in, username}` | no |
+| POST | `/api/auth/logout` | none | `{ok}` (revokes the token, locks the private key) | yes |
+| GET | `/api/auth/me` | none | `{username, fingerprint}` | yes |
 | GET | `/api/keys/{username}` | none | `{username, public_key_pem, fingerprint}` | yes |
 | POST | `/api/keys/rotate` | `{password}` | `{public_key_pem, fingerprint}` | yes |
 | POST | `/api/messages/send` | `{recipient, plaintext}` | `EncryptedMessage` | yes |
