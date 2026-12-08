@@ -136,6 +136,10 @@ export const api = {
   getInbox: () => request('/messages/inbox'),
   // { encrypted, decrypted | null, error | null } for the message details panel (Mariam Tarek)
   getMessage: (messageId) => request(`/messages/${encodeURIComponent(messageId)}`),
+  // [{ username, fingerprint, online, last_message_at }] for the chat's contact list
+  getContacts: () => request('/messages/contacts'),
+  // [{ encrypted, decrypted | null, error | null }] exchanged with one user, oldest first
+  getConversation: (username) => request(`/messages/conversation/${encodeURIComponent(username)}`),
 
   // --- Security dashboard (Lujy) ---
   getStats: () => request('/dashboard/stats'),

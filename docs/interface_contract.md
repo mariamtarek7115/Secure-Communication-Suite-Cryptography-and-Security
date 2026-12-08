@@ -403,6 +403,33 @@ class WebSocketManager:
     async def send_to_user(self, username: str, message: EncryptedMessage) -> None
 ```
 
+Additions (Nada), used by the chat page:
+
+```python
+# communication.py
+def get_conversation_rows(db, username, other, limit=200) -> list[Message]   # both directions, oldest first
+def list_contacts(db, username) -> list[dict]          # {username, fingerprint, online, last_message_at}
+def view_message(db, username, row) -> dict             # {encrypted, decrypted, error}; never raises on a failed check
+
+# websocket_manager.py
+WebSocketManager.disconnect(username, websocket=None)  # one connection (a tab), or all if None
+WebSocketManager.notify(username, message) -> None      # thread-safe push from sync code (routes)
+WebSocketManager.is_online(username) -> bool
+```
+
+**Replay checks for stored messages.** A chat re-opens the same stored message each time a
+conversation is shown, so `open_message()` does not use one shared `ReplayGuard` (it would reject
+every message on its second viewing). Uniqueness comes from the database (`messages.message_id`
+is UNIQUE: a message is stored, hence delivered, once; a duplicate insert raises `ReplayError`).
+Freshness is checked by a guard whose clock is the time the server stored the message
+(`messages.created_at`), so a signed timestamp more than `REPLAY_WINDOW_SECONDS` from its arrival
+raises `ExpiredMessageError`. Hash, signature and GCM tag are re-verified on every opening. Each
+message's outcome is recorded in the security log once per server run.
+
+**The sender cannot decrypt their own message:** the session key is encrypted for the recipient
+only. `view_message()` returns `error: "NotRecipient"` to the sender; the chat page shows the text
+the user typed from browser memory instead.
+
 ---
 
 ## 9. HTTP API: `app/api/`
@@ -420,6 +447,8 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 | POST | `/api/keys/rotate` | `{password}` | `{public_key_pem, fingerprint}` | yes |
 | POST | `/api/messages/send` | `{recipient, plaintext}` | `EncryptedMessage` | yes |
 | GET | `/api/messages/inbox` | none | `list[EncryptedMessage]` | yes |
+| GET | `/api/messages/contacts` | none | `list[{username, fingerprint, online, last_message_at}]` (every other user with an active key) | yes |
+| GET | `/api/messages/conversation/{username}` | none | `list[{encrypted, decrypted, error}]` exchanged with that user, oldest first | yes |
 | GET | `/api/messages/{message_id}` | none | `{encrypted: EncryptedMessage, decrypted: DecryptedMessage \| null, error: str \| null}` | yes |
 | GET | `/api/dashboard/stats` | none | `{database: {users, active_keys, messages}, events: {type: count}, messages_verified, messages_rejected, recent_events: list[SecurityEvent]}` (only the caller's events) | yes |
 | GET | `/api/dashboard/attacks` | none | `list[{attack, title, description, expected_error, expected_check}]` | yes |
@@ -428,6 +457,10 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 
 `GET /api/messages/{message_id}` feeds the **message details panel**: when a check
 fails, `decrypted` is `null` and `error` names the failed check (e.g. `"InvalidSignatureError"`).
+For the sender of the message, `error` is `"NotRecipient"` (section 8). Message responses carry
+`Cache-Control: no-store`. `POST /api/messages/send` returns 201, and 422 for an unknown recipient,
+yourself or an empty message. The WebSocket closes with code 4401 for a missing, invalid, expired
+or revoked token (re-checked every 15 s while open) and 4403 for a foreign `Origin`.
 
 **Error → HTTP status mapping** (done once, in `main.py`):
 

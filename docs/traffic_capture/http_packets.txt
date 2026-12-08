@@ -1,0 +1,28 @@
+    4   0.001717    127.0.0.1 → 127.0.0.1    TCP 256 POST /api/auth/register HTTP/1.1
+    6   0.002201    127.0.0.1 → 127.0.0.1    HTTP/JSON 105 POST /api/auth/register HTTP/1.1 , JSON (application/json)
+    8   0.983723    127.0.0.1 → 127.0.0.1    TCP 189 HTTP/1.1 201 Created
+   10   0.984063    127.0.0.1 → 127.0.0.1    HTTP/JSON 183 HTTP/1.1 201 Created , JSON (application/json)
+   12   0.989218    127.0.0.1 → 127.0.0.1    TCP 253 POST /api/auth/login HTTP/1.1
+   14   0.989413    127.0.0.1 → 127.0.0.1    HTTP/JSON 105 POST /api/auth/login HTTP/1.1 , JSON (application/json)
+   16   1.479826    127.0.0.1 → 127.0.0.1    TCP 184 HTTP/1.1 200 OK
+   18   1.480050    127.0.0.1 → 127.0.0.1    HTTP/JSON 289 HTTP/1.1 200 OK , JSON (application/json)
+   20   1.482490    127.0.0.1 → 127.0.0.1    TCP 256 POST /api/auth/register HTTP/1.1
+   22   1.482638    127.0.0.1 → 127.0.0.1    HTTP/JSON 101 POST /api/auth/register HTTP/1.1 , JSON (application/json)
+   24   2.092302    127.0.0.1 → 127.0.0.1    TCP 189 HTTP/1.1 201 Created
+   26   2.092391    127.0.0.1 → 127.0.0.1    HTTP/JSON 181 HTTP/1.1 201 Created , JSON (application/json)
+   28   2.094096    127.0.0.1 → 127.0.0.1    TCP 253 POST /api/auth/login HTTP/1.1
+   30   2.094208    127.0.0.1 → 127.0.0.1    HTTP/JSON 101 POST /api/auth/login HTTP/1.1 , JSON (application/json)
+   32   2.520773    127.0.0.1 → 127.0.0.1    TCP 184 HTTP/1.1 200 OK
+   34   2.520865    127.0.0.1 → 127.0.0.1    HTTP/JSON 285 HTTP/1.1 200 OK , JSON (application/json)
+   39   2.548198    127.0.0.1 → 127.0.0.1    HTTP 475 GET /ws?token=eyJleHAiOjE3OTY3NzIxMjEsImlhdCI6MTc5Njc2ODUyMSwianRpIjoiblVyX2N1b2M2VG9QRVNZeVMwTzJVUSIsInN1YiI6ImJvYl8xMjRjODkifQ.1ev49QYeWLY1pnjT_PHGPiqcCkKsWSxkn8Mp00MmsJg HTTP/1.1
+   41   2.549689    127.0.0.1 → 127.0.0.1    HTTP 327 HTTP/1.1 101 Switching Protocols
+   43   2.551040    127.0.0.1 → 127.0.0.1    TCP 440 POST /api/messages/send HTTP/1.1
+   45   2.551169    127.0.0.1 → 127.0.0.1    HTTP/JSON 140 POST /api/messages/send HTTP/1.1 , JSON (application/json)
+   47   2.571066    127.0.0.1 → 127.0.0.1    WebSocket 983 WebSocket Text [FIN]
+   49   2.571635    127.0.0.1 → 127.0.0.1    TCP 233 HTTP/1.1 201 Created
+   51   2.571745    127.0.0.1 → 127.0.0.1    HTTP/JSON 1268 HTTP/1.1 201 Created , JSON (application/json)
+   53   2.572961    127.0.0.1 → 127.0.0.1    WebSocket 52 WebSocket Connection Close [FIN] [MASKED]
+   55   2.573123    127.0.0.1 → 127.0.0.1    WebSocket 48 WebSocket Connection Close [FIN]
+   61   2.574204    127.0.0.1 → 127.0.0.1    HTTP 417 GET /api/messages/de8ad63f-b39a-4f7d-94cf-621761e3eedd HTTP/1.1
+   63   2.587129    127.0.0.1 → 127.0.0.1    TCP 228 HTTP/1.1 200 OK
+   65   2.587233    127.0.0.1 → 127.0.0.1    HTTP/JSON 1858 HTTP/1.1 200 OK , JSON (application/json)
