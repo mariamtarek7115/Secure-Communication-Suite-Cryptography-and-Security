@@ -72,7 +72,7 @@ problem in elliptic curve groups, for which no sub-exponential algorithm is know
 therefore reaches the same security level with much smaller keys, as Table 2.1 shows.
 
 | Security strength | RSA modulus | ECC key | Symmetric equivalent |
-|---|---|---|---|
+|------------------|------------------|------------------|------------------|
 | 112 bits | 2048 bits | 224 bits | 3DES |
 | 128 bits | 3072 bits | 256 bits | AES-128 |
 | 256 bits | 15360 bits | 512 bits | AES-256 |
@@ -122,7 +122,7 @@ fingerprints.
 guarantees:
 
 | Mechanism | Key needed to create | Key needed to verify | Detects deliberate tampering | Non-repudiation |
-|---|---|---|---|---|
+|------------------|------------------|------------------|------------------|------------------------|
 | Hash (SHA-256) | None | None | No: anyone can recompute it | No |
 | MAC (HMAC-SHA-256) | Shared secret | Same shared secret | Yes | No: either party could have created it |
 | Digital signature (RSA-PSS) | Sender's private key | Sender's public key | Yes | Yes |
@@ -232,7 +232,7 @@ discussed in Chapter 7.
 Table 2.3 summarizes the alternatives reviewed and the choices made.
 
 | Area | Options reviewed | Weaknesses found | Choice |
-|---|---|---|---|
+|------------|------------------|------------------------------|------------------|
 | Block cipher | DES, 3DES, AES | DES: 56-bit key broken [14]; 3DES: slow, 64-bit block | AES-256 |
 | Mode | ECB, CBC, CTR, GCM | ECB leaks patterns; CBC/CTR lack integrity [17], [18]; GCM fails on nonce reuse [19] | GCM, new key and nonce per message |
 | Public key | RSA, ECC | RSA: large keys, slower; ECC: less suited to demonstrating encryption | RSA-2048 |
