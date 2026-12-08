@@ -19,6 +19,7 @@ Adding your routes (route owners):
 """
 
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,6 +33,7 @@ from app.api import (
     playground_routes,
 )
 from app.config import Settings, get_settings
+from app.database.session import init_db
 from app.exceptions import AuthenticationError, SecureSuiteError
 
 logger = logging.getLogger("secure_suite")
@@ -76,6 +78,13 @@ def _register_exception_handlers(app: FastAPI) -> None:
         )
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Runs once at server startup: create the database tables if they don't exist."""
+    init_db()
+    yield
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build and configure the FastAPI application.
 
@@ -91,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url=None if is_production else "/docs",   # don't advertise the API in production
         redoc_url=None,
         openapi_url=None if is_production else "/openapi.json",
+        lifespan=lifespan,
     )
 
     # Let the React frontend (a different origin) call the API from the browser.
