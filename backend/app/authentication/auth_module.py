@@ -1,1 +1,348 @@
-"""Password-based / certificate-based user authentication. User model lives in database/models.py."""
+"""User authentication: password hashing, registration, login, lockout and access tokens.
+
+Owner: Habiba. Contract: docs/interface_contract.md, section 6.
+The User table lives in app/database/models.py (Jana).
+
+How a user proves who they are
+------------------------------
+1. Registration: the password is checked against the policy, then stored only as a
+   salted bcrypt hash. The user's RSA key pair is created (key_manager).
+2. Login: the password is checked against that hash. Too many failures lock the
+   account for a while (brute-force protection).
+3. Every later request carries an access token. The token is signed with an
+   HMAC-SHA-256 tag under the server's secret key, so the server can check that it
+   issued the token itself and that nobody changed it, without a database lookup.
+
+Token format (no JWT library: every byte is ours and explainable)
+-----------------------------------------------------------------
+    token   = b64url(payload) + "." + b64url(tag)
+    payload = UTF-8 JSON {"sub": username, "iat": issued_at, "exp": expires_at, "jti": random_id}
+    tag     = hashing_module.hmac_sha256(SECRET_KEY, b64url(payload))
+
+There is no "alg" field, so the classic JWT attacks ("alg": "none", or switching the
+algorithm) cannot happen: the server always uses HMAC-SHA-256.
+"""
+
+import base64
+import binascii
+import json
+import re
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+
+import bcrypt
+from sqlalchemy import exc as sa_exc
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.crypto import hashing_module
+from app.database.models import User
+from app.exceptions import AuthenticationError, UserExistsError, WeakPasswordError
+from app.key_management import key_manager
+
+# ---------------------------------------------------------------------------
+# Policy settings
+# ---------------------------------------------------------------------------
+
+BCRYPT_ROUNDS = 12              # cost factor: 2**12 iterations, about 0.25 s per hash
+BCRYPT_MAX_BYTES = 72           # bcrypt only reads the first 72 bytes; longer is rejected
+MIN_PASSWORD_LENGTH = 8
+
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+
+MAX_FAILED_ATTEMPTS = 5         # failures allowed inside the window ...
+FAILURE_WINDOW_SECONDS = 15 * 60
+LOCKOUT_SECONDS = 5 * 60        # ... before the account is locked for this long
+
+MAX_TOKEN_LENGTH = 1024         # anything longer is rejected before decoding
+
+# ---------------------------------------------------------------------------
+# Passwords
+# ---------------------------------------------------------------------------
+
+
+def hash_password(password: str) -> str:
+    """Hash a password with bcrypt and a fresh random salt.
+
+    The result ("$2b$12$<salt><hash>") contains the salt and the cost, so it is all
+    that needs to be stored. Two users with the same password get different hashes.
+    Raises WeakPasswordError if the password is longer than bcrypt accepts.
+    """
+    password_bytes = password.encode("utf-8")
+    if len(password_bytes) > BCRYPT_MAX_BYTES:
+        raise WeakPasswordError(f"Password must be at most {BCRYPT_MAX_BYTES} bytes.")
+    return bcrypt.hashpw(password_bytes, bcrypt.gensalt(rounds=BCRYPT_ROUNDS)).decode("ascii")
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    """Return True if the password matches the bcrypt hash.
+
+    Never raises: a malformed hash or an over-long password simply returns False.
+    bcrypt.checkpw compares in constant time.
+    """
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("ascii"))
+    except (ValueError, TypeError, UnicodeError):
+        return False
+
+
+def validate_password_strength(password: str) -> None:
+    """Check the password policy. Raises WeakPasswordError with the reason.
+
+    Policy: at least 8 characters, at least one letter and one digit, at most
+    72 bytes (bcrypt's limit).
+    """
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+        raise WeakPasswordError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
+    if not any(ch.isalpha() for ch in password):
+        raise WeakPasswordError("Password must contain at least one letter.")
+    if not any(ch.isdigit() for ch in password):
+        raise WeakPasswordError("Password must contain at least one digit.")
+    if len(password.encode("utf-8")) > BCRYPT_MAX_BYTES:
+        raise WeakPasswordError(f"Password must be at most {BCRYPT_MAX_BYTES} bytes.")
+
+
+def validate_username(username: str) -> None:
+    """Usernames: 3 to 32 characters, letters, digits, '_', '.', '-'.
+
+    Raises ValueError (the API checks the same rule first and returns 422).
+    """
+    if not isinstance(username, str) or not USERNAME_PATTERN.fullmatch(username):
+        raise ValueError("Username must be 3-32 characters: letters, digits, '_', '.', '-'.")
+
+
+_dummy_hash: str | None = None
+_dummy_hash_lock = threading.Lock()
+
+
+def _get_dummy_hash() -> str:
+    """A real bcrypt hash of a random password, used when the username does not exist.
+
+    Checking against it takes as long as a real check, so the response time does not
+    reveal whether a username is registered (user enumeration).
+    """
+    global _dummy_hash
+    with _dummy_hash_lock:
+        if _dummy_hash is None:
+            _dummy_hash = hash_password(secrets.token_urlsafe(16))
+        return _dummy_hash
+
+
+# ---------------------------------------------------------------------------
+# Login lockout (brute-force protection)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _LoginRecord:
+    failures: list[float] = field(default_factory=list)   # monotonic times of recent failures
+    locked_until: float = 0.0
+
+
+_login_records: dict[str, _LoginRecord] = {}   # username -> record (in memory)
+_login_lock = threading.Lock()                 # requests run in several threads
+
+
+def _check_not_locked(username: str) -> None:
+    """Raise AuthenticationError if the account is currently locked."""
+    now = time.monotonic()
+    with _login_lock:
+        record = _login_records.get(username)
+        if record is not None and record.locked_until > now:
+            remaining = int(record.locked_until - now) + 1
+            raise AuthenticationError(
+                f"Too many failed login attempts. Try again in {remaining} seconds."
+            )
+
+
+def _record_failure(username: str) -> None:
+    """Count one failed login; lock the account when the limit is reached."""
+    now = time.monotonic()
+    with _login_lock:
+        record = _login_records.setdefault(username, _LoginRecord())
+        record.failures = [t for t in record.failures if now - t < FAILURE_WINDOW_SECONDS]
+        record.failures.append(now)
+        if len(record.failures) >= MAX_FAILED_ATTEMPTS:
+            record.locked_until = now + LOCKOUT_SECONDS
+            record.failures.clear()
+
+
+def _record_success(username: str) -> None:
+    """A successful login clears the failure count."""
+    with _login_lock:
+        _login_records.pop(username, None)
+
+
+def failed_attempts(username: str) -> int:
+    """Number of recent failed logins for a username (for the security dashboard)."""
+    now = time.monotonic()
+    with _login_lock:
+        record = _login_records.get(username)
+        if record is None:
+            return 0
+        return sum(1 for t in record.failures if now - t < FAILURE_WINDOW_SECONDS)
+
+
+# ---------------------------------------------------------------------------
+# Registration and login
+# ---------------------------------------------------------------------------
+
+
+def get_user(db: Session, username: str) -> User | None:
+    """Return the user with this username, or None."""
+    return db.scalar(select(User).where(User.username == username))
+
+
+def register_user(db: Session, username: str, password: str) -> User:
+    """Create a new user and their RSA key pair.
+
+    Steps: validate the password, check the username is free, store the bcrypt hash,
+    then call key_manager.create_user_keys(), which encrypts the private key with
+    the password. Both rows are saved in one transaction: if key creation fails, the
+    user is not created either.
+    Raises UserExistsError, WeakPasswordError (ValueError for an invalid username).
+    """
+    validate_username(username)
+    validate_password_strength(password)
+    if get_user(db, username) is not None:
+        raise UserExistsError()
+
+    user = User(username=username, password_hash=hash_password(password))
+    db.add(user)
+    try:
+        db.flush()   # user gets an id; visible to create_user_keys in this transaction
+    except sa_exc.IntegrityError:
+        db.rollback()   # someone registered the same name at the same moment
+        raise UserExistsError() from None
+
+    try:
+        key_manager.create_user_keys(db, username, password)   # commits user + keys
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(user)
+    return user
+
+
+def authenticate_user(db: Session, username: str, password: str) -> User:
+    """Check a username and password. Returns the User.
+
+    Raises AuthenticationError with the same message for an unknown user and a
+    wrong password, and a lockout message after too many failures.
+    """
+    _check_not_locked(username)
+    user = get_user(db, username) if isinstance(username, str) else None
+    if user is None:
+        verify_password(password, _get_dummy_hash())   # same time cost as a real check
+        _record_failure(username)
+        raise AuthenticationError()
+    if not verify_password(password, user.password_hash):
+        _record_failure(username)
+        raise AuthenticationError()
+    _record_success(username)
+    return user
+
+
+# ---------------------------------------------------------------------------
+# Access tokens (HMAC-SHA-256 signed)
+# ---------------------------------------------------------------------------
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(text: str) -> bytes:
+    """Strict base64url decoding (no padding expected). Raises ValueError."""
+    padded = text + "=" * (-len(text) % 4)
+    try:
+        return base64.b64decode(padded, altchars=b"-_", validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("bad base64") from exc
+
+
+_revoked: dict[str, int] = {}   # jti -> exp, for tokens logged out before they expire
+_revoked_lock = threading.Lock()
+
+
+def create_access_token(username: str) -> str:
+    """Issue a signed access token for username, valid for
+    settings.access_token_expire_minutes (default 60 minutes)."""
+    settings = get_settings()
+    now = int(time.time())
+    payload = {
+        "sub": username,
+        "iat": now,
+        "exp": now + settings.access_token_expire_minutes * 60,
+        "jti": secrets.token_urlsafe(16),   # unique id, so a single token can be revoked
+    }
+    payload_b64 = _b64url_encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    )
+    tag = hashing_module.hmac_sha256(settings.secret_key_bytes, payload_b64.encode("ascii"))
+    return f"{payload_b64}.{_b64url_encode(tag)}"
+
+
+def _decode_token(token: str) -> dict:
+    """Verify the tag and expiry; return the payload. Raises AuthenticationError."""
+    if not isinstance(token, str) or len(token) > MAX_TOKEN_LENGTH or token.count(".") != 1:
+        raise AuthenticationError("Invalid or expired token.")
+    payload_b64, tag_b64 = token.split(".")
+    try:
+        tag = _b64url_decode(tag_b64)
+        payload_bytes = _b64url_decode(payload_b64)
+    except ValueError:
+        raise AuthenticationError("Invalid or expired token.") from None
+
+    # 1. Signature first: never parse data an attacker could have forged.
+    key = get_settings().secret_key_bytes
+    if not hashing_module.verify_hmac(key, payload_b64.encode("ascii"), tag):
+        raise AuthenticationError("Invalid or expired token.")
+
+    # 2. Structure.
+    try:
+        payload = json.loads(payload_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise AuthenticationError("Invalid or expired token.") from None
+    if (
+        not isinstance(payload, dict)
+        or not isinstance(payload.get("sub"), str)
+        or not isinstance(payload.get("exp"), int)
+        or not isinstance(payload.get("jti"), str)
+    ):
+        raise AuthenticationError("Invalid or expired token.")
+
+    # 3. Expiry and logout.
+    if payload["exp"] <= int(time.time()):
+        raise AuthenticationError("Invalid or expired token.")
+    with _revoked_lock:
+        if payload["jti"] in _revoked:
+            raise AuthenticationError("Invalid or expired token.")
+    return payload
+
+
+def get_username_from_token(token: str) -> str:
+    """Return the username inside a valid token.
+
+    Checks the HMAC tag (constant time, via verify_hmac), the expiry and whether the
+    token was logged out. Raises AuthenticationError if the token is invalid or expired.
+    """
+    return _decode_token(token)["sub"]
+
+
+def revoke_token(token: str) -> None:
+    """Log a token out: it is rejected from now on, even before it expires.
+
+    Raises AuthenticationError if the token is not valid in the first place.
+    The list is in memory; expired entries are cleaned up on each call.
+    """
+    payload = _decode_token(token)
+    now = int(time.time())
+    with _revoked_lock:
+        for jti, exp in list(_revoked.items()):
+            if exp <= now:
+                del _revoked[jti]
+        _revoked[payload["jti"]] = payload["exp"]
