@@ -15,7 +15,7 @@ change a signature in code without updating this file in the same PR.
 |---|---|---|---|
 | Mariam Tarek | `rsa_module.py`, `hybrid_crypto.py`, `schemas.py`, `exceptions.py` | Architecture, integration, presentation | Message details |
 | Mariam Ibrahim | `aes_module.py`, `encryption_worker.py` | Test lead / CI | Crypto playground |
-| Lujy | `hashing_module.py`, `integrity_module.py` | Report editor, literature survey | Security dashboard |
+| Lujy | `hashing_module.py`, `integrity_module.py`, `security_log.py` | Report editor, literature survey | Security dashboard |
 | Jana | `key_management/`, `database/` | Database owner | My Keys |
 | Habiba | `authentication/`, `frontend/src/components/`, `services/api.js` | Frontend lead | Login / Register |
 | Nada | `communication/`, HTTPS setup | Deployment, traffic capture | Chat |
@@ -192,8 +192,8 @@ def decrypt_message(
     sender_public_key_pem: bytes,
     replay_guard: ReplayGuard,
 ) -> DecryptedMessage
-    """Raises IntegrityError, InvalidSignatureError, ReplayError,
-    ExpiredMessageError or DecryptionError."""
+    """Raises CryptoError (unsupported version/algorithms), IntegrityError,
+    InvalidSignatureError, ReplayError, ExpiredMessageError or DecryptionError."""
 ```
 
 **Send pipeline** (order matters):
@@ -207,6 +207,7 @@ def decrypt_message(
 
 **Receive pipeline** (verify *before* decrypt; cheapest checks first):
 
+0. `version` and `algorithms` must equal what v1 supports → `CryptoError` (blocks downgrades)
 1. `check_content_hash(message)` → `IntegrityError`
 2. `rsa_verify(sender_public_key_pem, payload, signature)` → `InvalidSignatureError`
 3. `replay_guard.check_and_record(message_id, timestamp)` → `ReplayError` / `ExpiredMessageError`
@@ -230,6 +231,36 @@ class EncryptionWorker(threading.Thread):
 
 Unlike the skeleton, the worker does **not** keep one AES key and cipher object for all
 messages: every message gets a fresh session key and nonce via `encrypt_message()`.
+
+### 4.7 `app/security_log.py`: security event log *(Lujy)*
+
+Feeds the security dashboard. Not a crypto module, but every module that verifies
+something should report the outcome here. One shared instance: `security_log`.
+
+```python
+class EventType(str, Enum):
+    MESSAGE_VERIFIED, INTEGRITY_FAILED, SIGNATURE_FAILED, REPLAY_BLOCKED,
+    EXPIRED_BLOCKED, DECRYPTION_FAILED, CRYPTO_ERROR,
+    LOGIN_SUCCESS, LOGIN_FAILED, KEY_ROTATED, TAMPER_DEMO
+
+security_log.record(event_type, *, username=None, message_id=None, detail="") -> SecurityEvent
+security_log.record_crypto_failure(exc, *, username=None, message_id=None) -> SecurityEvent
+    """Picks the event type from the CryptoError subclass."""
+security_log.recent(limit=20, username=None) -> list[SecurityEvent]   # newest first
+security_log.counts() -> dict[str, int]
+```
+
+**Who records what:**
+
+| Owner | Where | Events |
+|---|---|---|
+| Nada | `communication.open_message()` | `MESSAGE_VERIFIED` on success; `record_crypto_failure(exc)` on any `CryptoError` (then re-raise) |
+| Habiba | `authenticate_user()` | `LOGIN_SUCCESS`, `LOGIN_FAILED` (with the username tried) |
+| Jana | `rotate_keys()` | `KEY_ROTATED` |
+| Lujy | `dashboard_routes` | `TAMPER_DEMO` |
+
+**Never** put keys, passwords, tokens or plaintext in an event. `detail` is a short
+fixed text written by the developer. The log is in memory (newest 500 events).
 
 ---
 
@@ -271,6 +302,24 @@ def lock_private_key(username: str) -> None
 def rotate_keys(db: Session, username: str, password: str) -> bytes
     """New key pair; old public key is marked inactive (kept so old messages still verify).
     Returns the new public key PEM."""
+```
+
+**Opening messages sent before a rotation.** Each stored message records the ids of the
+keys used (`messages.sender_key_id`, `messages.recipient_key_id`, section 7). Use these
+functions to store and fetch them:
+
+```python
+def get_active_key_id(db: Session, username: str) -> int
+    """Id of the user's active key. Store it with each message when sending.
+    Raises KeyNotFoundError."""
+
+def get_public_key_by_id(db: Session, key_id: int) -> bytes
+    """Public key PEM of any key, active or not (verifies old signatures).
+    Raises KeyNotFoundError."""
+
+def get_private_key_by_id(username: str, key_id: int) -> bytes
+    """One of the user's unlocked private keys, active or not (decrypts old messages).
+    Raises KeyNotFoundError if not unlocked or the key is not the user's."""
 ```
 
 ---
@@ -331,7 +380,7 @@ Minimum tables in `models.py`:
 |---|---|
 | `users` | `id`, `username` (unique), `password_hash`, `created_at` |
 | `keys` | `id`, `user_id`, `public_key_pem`, `encrypted_private_key`, `fingerprint`, `is_active`, `created_at` |
-| `messages` | `id`, `message_id` (unique), `sender`, `recipient`, `timestamp`, `payload_json` (the full `EncryptedMessage`), `created_at` |
+| `messages` | `id`, `message_id` (unique), `sender`, `recipient`, `timestamp`, `payload_json` (the full `EncryptedMessage`), `sender_key_id`, `recipient_key_id` (the `keys.id` used, see section 5.2), `created_at` |
 
 ---
 
@@ -372,7 +421,9 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 | POST | `/api/messages/send` | `{recipient, plaintext}` | `EncryptedMessage` | yes |
 | GET | `/api/messages/inbox` | none | `list[EncryptedMessage]` | yes |
 | GET | `/api/messages/{message_id}` | none | `{encrypted: EncryptedMessage, decrypted: DecryptedMessage \| null, error: str \| null}` | yes |
-| GET | `/api/dashboard/stats` | none | counts and recent activity | yes |
+| GET | `/api/dashboard/stats` | none | `{database: {users, active_keys, messages}, events: {type: count}, messages_verified, messages_rejected, recent_events: list[SecurityEvent]}` (only the caller's events) | yes |
+| GET | `/api/dashboard/attacks` | none | `list[{attack, title, description, expected_error, expected_check}]` | yes |
+| POST | `/api/dashboard/tamper-demo` | `{attack}` | `{attack, title, description, tampered_field, original_value, tampered_value, accepted, error, detected_by, expected_error, behaved_as_expected, decrypted_plaintext}` | yes |
 | WS | `/ws?token=<token>` | none | pushes `EncryptedMessage` JSON | yes |
 
 `GET /api/messages/{message_id}` feeds the **message details panel**: when a check

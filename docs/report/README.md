@@ -44,7 +44,9 @@ Rows marked TBD are agreed at the next team meeting.
 - **Figures:** put images in `figures/` and insert them with
   `![Caption text](figures/my-figure.png)`. Mermaid diagrams do not convert to Word:
   export them as PNG first (mermaid.live → Actions → PNG).
-- **Tables:** normal Markdown tables convert to Word tables.
+- **Tables:** normal Markdown tables convert to Word tables. For wide tables, set the column
+  widths with the number of dashes in the `|---|` line: `|--|--------|----|` makes the
+  second column four times as wide as the first. Otherwise every column gets the same width.
 - **Code:** short snippets only (under ~15 lines), in fenced code blocks. Explain, don't paste whole files.
 - **Citations:** IEEE style. Cite as `[3]` in the text and add the entry to `08_references.md`.
   Ask Lujy before adding a new reference number, to avoid clashes.
@@ -54,11 +56,26 @@ Rows marked TBD are agreed at the next team meeting.
 
 ## Building the Word document (at the end)
 
-Requires [pandoc](https://pandoc.org). From the repository root:
+Requires [pandoc](https://pandoc.org). If it is not installed, `pip install pypandoc_binary`
+installs a copy inside the virtual environment, at `.venv/Lib/site-packages/pypandoc/files/pandoc.exe`.
+From the repository root:
 
 ```bash
+# Git Bash / macOS / Linux
 pandoc docs/report/0*.md -o report.docx --toc --number-sections --resource-path=docs/report --reference-doc=docs/report/template.docx
 ```
 
-`template.docx` (added later) sets fonts, heading styles and margins for the whole report.
-Open `report.docx` in Word, check it, then **File → Save As → PDF**.
+```powershell
+# PowerShell (does not expand 0*.md by itself)
+pandoc (Get-ChildItem docs/report/0*.md | Sort-Object Name).FullName -o report.docx --toc --number-sections --resource-path=docs/report --reference-doc=docs/report/template.docx
+```
+
+`template.docx` (owner: Lujy, report editor) sets the look of the whole report: A4 with
+2.54 cm margins; Times New Roman 12 pt justified body text; Arial headings in navy, each
+chapter starting on a new page; bordered tables with a shaded header row that repeats
+across pages; captions in italics; a running header and page numbers. To change the look,
+edit the *styles* in `template.docx` in Word (Home → Styles → right-click → Modify), not
+the text in it: pandoc copies only its styles, page setup, header and footer.
+
+Open `report.docx` in Word. When it asks to update fields, choose **Yes** (this fills in
+the table of contents). Check it, then **File → Save As → PDF**.
