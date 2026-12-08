@@ -10,13 +10,14 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.key_routes import get_current_username
+from app.authentication.dependencies import get_current_username
 from app.crypto import hashing_module, rsa_module
 from app.database.models import Base, Key, User
 from app.database.session import get_db
 from app.main import create_app
 from app.exceptions import AuthenticationError, DecryptionError, KeyNotFoundError
 from app.key_management import key_manager, key_storage
+from app.security_log import EventType, security_log
 
 PASSWORD = "correct horse 1"
 WRONG_PASSWORD = "wrong horse 2"
@@ -215,6 +216,22 @@ class TestKeyManager:
             key_manager.rotate_keys(db, "alice", WRONG_PASSWORD)
         assert key_manager.get_public_key(db, "alice") == old_pem
         assert len(db.scalars(select(Key)).all()) == 1
+
+    def test_rotation_records_key_rotated_event(self, db):
+        security_log.clear()
+        add_user(db)
+        key_manager.create_user_keys(db, "alice", PASSWORD)
+        key_manager.rotate_keys(db, "alice", PASSWORD)
+        events = security_log.recent(username="alice")
+        assert [e.event_type for e in events] == [EventType.KEY_ROTATED]
+
+    def test_failed_rotation_records_no_event(self, db):
+        security_log.clear()
+        add_user(db)
+        key_manager.create_user_keys(db, "alice", PASSWORD)
+        with pytest.raises(AuthenticationError):
+            key_manager.rotate_keys(db, "alice", WRONG_PASSWORD)
+        assert security_log.recent(username="alice") == []
 
     def test_old_messages_readable_after_rotation(self, db):
         """Point A: after rotation and a new login, the old private key is still available."""
