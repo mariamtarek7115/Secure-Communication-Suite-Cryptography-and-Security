@@ -1,0 +1,38 @@
+    4   0.000860    127.0.0.1 → 127.0.0.1    TLSv1.2 561 Client Hello
+    6   0.002527    127.0.0.1 → 127.0.0.1    TLSv1.3 1381 Server Hello, Change Cipher Spec, Application Data, Application Data, Application Data, Application Data
+    8   0.003427    127.0.0.1 → 127.0.0.1    TLSv1.3 124 Change Cipher Spec, Application Data
+   10   0.004082    127.0.0.1 → 127.0.0.1    TLSv1.3 554 Application Data, Application Data
+   12   0.004440    127.0.0.1 → 127.0.0.1    TLSv1.3 278 Application Data
+   14   0.004594    127.0.0.1 → 127.0.0.1    TLSv1.3 127 Application Data
+   16   0.638092    127.0.0.1 → 127.0.0.1    TLSv1.3 211 Application Data
+   18   0.638378    127.0.0.1 → 127.0.0.1    TLSv1.3 205 Application Data
+   20   0.640919    127.0.0.1 → 127.0.0.1    TLSv1.3 275 Application Data
+   22   0.641054    127.0.0.1 → 127.0.0.1    TLSv1.3 127 Application Data
+   24   1.070944    127.0.0.1 → 127.0.0.1    TLSv1.3 206 Application Data
+   26   1.071134    127.0.0.1 → 127.0.0.1    TLSv1.3 311 Application Data
+   28   1.073878    127.0.0.1 → 127.0.0.1    TLSv1.3 278 Application Data
+   30   1.074023    127.0.0.1 → 127.0.0.1    TLSv1.3 123 Application Data
+   32   1.905241    127.0.0.1 → 127.0.0.1    TLSv1.3 211 Application Data
+   34   1.905503    127.0.0.1 → 127.0.0.1    TLSv1.3 203 Application Data
+   36   1.907310    127.0.0.1 → 127.0.0.1    TLSv1.3 275 Application Data
+   38   1.907446    127.0.0.1 → 127.0.0.1    TLSv1.3 123 Application Data
+   40   2.356615    127.0.0.1 → 127.0.0.1    TLSv1.3 206 Application Data
+   42   2.356717    127.0.0.1 → 127.0.0.1    TLSv1.3 307 Application Data
+   47   2.359250    127.0.0.1 → 127.0.0.1    TLSv1.2 561 Client Hello
+   49   2.360117    127.0.0.1 → 127.0.0.1    TLSv1.3 1381 Server Hello, Change Cipher Spec, Application Data, Application Data, Application Data, Application Data
+   51   2.360999    127.0.0.1 → 127.0.0.1    TLSv1.3 124 Change Cipher Spec, Application Data
+   53   2.361201    127.0.0.1 → 127.0.0.1    TLSv1.3 497 Application Data
+   55   2.361450    127.0.0.1 → 127.0.0.1    TLSv1.3 554 Application Data, Application Data
+   57   2.363021    127.0.0.1 → 127.0.0.1    TLSv1.3 349 Application Data
+   59   2.364314    127.0.0.1 → 127.0.0.1    TLSv1.3 462 Application Data
+   61   2.364431    127.0.0.1 → 127.0.0.1    TLSv1.3 162 Application Data
+   63   2.405387    127.0.0.1 → 127.0.0.1    TLSv1.3 1001 Application Data
+   65   2.405855    127.0.0.1 → 127.0.0.1    TLSv1.3 255 Application Data
+   67   2.406399    127.0.0.1 → 127.0.0.1    TLSv1.3 1290 Application Data
+   69   2.409737    127.0.0.1 → 127.0.0.1    TLSv1.3 74 Application Data
+   71   2.410047    127.0.0.1 → 127.0.0.1    TLSv1.3 70 Application Data
+   73   2.410198    127.0.0.1 → 127.0.0.1    TLSv1.3 68 Application Data
+   75   2.410364    127.0.0.1 → 127.0.0.1    TLSv1.3 68 Application Data
+   81   2.411436    127.0.0.1 → 127.0.0.1    TLSv1.3 439 Application Data
+   83   2.428152    127.0.0.1 → 127.0.0.1    TLSv1.3 250 Application Data
+   85   2.428407    127.0.0.1 → 127.0.0.1    TLSv1.3 1880 Application Data
