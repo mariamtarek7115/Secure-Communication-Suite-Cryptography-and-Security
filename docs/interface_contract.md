@@ -194,7 +194,21 @@ def decrypt_message(
 ) -> DecryptedMessage
     """Raises CryptoError (unsupported version/algorithms), IntegrityError,
     InvalidSignatureError, ReplayError, ExpiredMessageError or DecryptionError."""
+
+def verify_message(
+    message: EncryptedMessage,
+    sender_public_key_pem: bytes,
+    replay_guard: ReplayGuard,
+) -> None
+    """Receive steps 0-3 only (protocol, hash, signature, freshness). Needs no
+    private key and decrypts nothing. decrypt_message() calls it first."""
+
+RECEIVE_STEPS = ("protocol", "content_hash", "signature", "freshness", "session_key", "body")
 ```
+
+Every `CryptoError` raised by the receive pipeline has `exc.step` set to the name of the
+step that raised it. The error type and message are unchanged, so callers see the same
+generic errors; the message details panel uses `step` to show which check failed.
 
 **Send pipeline** (order matters):
 
@@ -453,9 +467,15 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 | GET | `/api/dashboard/stats` | none | `{database: {users, active_keys, messages}, events: {type: count}, messages_verified, messages_rejected, recent_events: list[SecurityEvent]}` (only the caller's events) | yes |
 | GET | `/api/dashboard/attacks` | none | `list[{attack, title, description, expected_error, expected_check}]` | yes |
 | POST | `/api/dashboard/tamper-demo` | `{attack}` | `{attack, title, description, tampered_field, original_value, tampered_value, accepted, error, detected_by, expected_error, behaved_as_expected, decrypted_plaintext}` | yes |
+| GET | `/api/messages/{message_id}/details` | none | `MessageDetails`: envelope, fingerprints, per-step verification results, raw stored JSON | yes |
 | WS | `/ws?token=<token>` | none | pushes `EncryptedMessage` JSON | yes |
 
-`GET /api/messages/{message_id}` feeds the **message details panel**: when a check
+`GET /api/messages/{message_id}/details` (Mariam Tarek) feeds the **message details panel**.
+It returns each of the six receive steps as `passed`, `failed`, `not_run` or
+`recipient_only` (the sender can run steps 0-3 with public keys only). It never returns the
+plaintext, private keys, session keys or server secrets; non-participants get 404.
+
+`GET /api/messages/{message_id}` returns the message itself: when a check
 fails, `decrypted` is `null` and `error` names the failed check (e.g. `"InvalidSignatureError"`).
 For the sender of the message, `error` is `"NotRecipient"` (section 8). Message responses carry
 `Cache-Control: no-store`. `POST /api/messages/send` returns 201, and 422 for an unknown recipient,
