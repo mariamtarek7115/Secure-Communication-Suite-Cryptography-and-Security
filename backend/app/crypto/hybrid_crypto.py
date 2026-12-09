@@ -21,6 +21,8 @@ before teammates' modules are finished, and tests can swap in stand-ins.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from app.crypto import aes_module, hashing_module, integrity_module, rsa_module
@@ -39,6 +41,28 @@ if TYPE_CHECKING:  # only for type hints; avoids needing ReplayGuard at import t
 
 # The only algorithm suite this version accepts (see Algorithms in schemas.py).
 SUPPORTED_ALGORITHMS = Algorithms()
+
+# Receive-pipeline steps, in the order they run. A CryptoError raised by a step
+# carries its name in `exc.step` (used by the message details panel).
+RECEIVE_STEPS = (
+    "protocol",        # 0. version and algorithms supported
+    "content_hash",    # 1. SHA-256 content hash
+    "signature",       # 2. RSA-PSS signature
+    "freshness",       # 3. replay / timestamp window
+    "session_key",     # 4. RSA-OAEP session key decryption
+    "body",            # 5. AES-GCM decryption + tag check
+)
+
+
+@contextmanager
+def _step(name: str) -> Iterator[None]:
+    """Tag any CryptoError raised inside the block with the pipeline step name."""
+    try:
+        yield
+    except CryptoError as exc:
+        if exc.step is None:
+            exc.step = name
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +124,42 @@ def encrypt_message(
 # Receive
 # ---------------------------------------------------------------------------
 
+def verify_message(
+    message: EncryptedMessage,
+    sender_public_key_pem: bytes,
+    replay_guard: ReplayGuard,
+) -> None:
+    """Run the verification steps 0-3 of the receive pipeline. Decrypts nothing.
+
+    Needs only the sender's PUBLIC key, so anyone holding it (including the
+    sender) can check a message's protocol, integrity, signature and freshness.
+    Raises CryptoError, IntegrityError, InvalidSignatureError, ReplayError or
+    ExpiredMessageError, tagged with the failing step's name (exc.step).
+    """
+    # 0. Reject anything we did not agree on. Prevents a "downgrade" to weaker
+    #    algorithms if more options are ever added.
+    with _step("protocol"):
+        if message.version != PROTOCOL_VERSION or message.algorithms != SUPPORTED_ALGORITHMS:
+            raise CryptoError("Unsupported protocol version or algorithms.")
+
+    payload = message.signing_payload()
+
+    # 1. Integrity: has any field changed since it was hashed?
+    with _step("content_hash"):
+        integrity_module.check_content_hash(message)
+
+    # 2. Authenticity: did the claimed sender really sign it?
+    with _step("signature"):
+        signature = b64decode(message.signature)
+        if not rsa_module.rsa_verify(sender_public_key_pem, payload, signature):
+            raise InvalidSignatureError()
+
+    # 3. Freshness. Done only after the signature check, so an attacker cannot
+    #    send a forged message with a real message's ID to get the real one rejected.
+    with _step("freshness"):
+        replay_guard.check_and_record(message.message_id, message.timestamp)
+
+
 def decrypt_message(
     message: EncryptedMessage,
     recipient_private_key_pem: bytes,
@@ -116,42 +176,30 @@ def decrypt_message(
       4. RSA-OAEP decrypt the session key                          -> DecryptionError
       5. AES-GCM decrypt the body and verify its tag               -> DecryptionError
 
-    Returns a DecryptedMessage only if every step passed; otherwise the first
-    failing step raises and nothing is decrypted.
+    Steps 0-3 are verify_message(). Returns a DecryptedMessage only if every
+    step passed; otherwise the first failing step raises (with exc.step set)
+    and nothing is decrypted.
     """
-    # 0. Reject anything we did not agree on. Prevents a "downgrade" to weaker
-    #    algorithms if more options are ever added.
-    if message.version != PROTOCOL_VERSION or message.algorithms != SUPPORTED_ALGORITHMS:
-        raise CryptoError("Unsupported protocol version or algorithms.")
-
-    payload = message.signing_payload()
-
-    # 1. Integrity: has any field changed since it was hashed?
-    integrity_module.check_content_hash(message)
-
-    # 2. Authenticity: did the claimed sender really sign it?
-    signature = b64decode(message.signature)
-    if not rsa_module.rsa_verify(sender_public_key_pem, payload, signature):
-        raise InvalidSignatureError()
-
-    # 3. Freshness. Done only after the signature check, so an attacker cannot
-    #    send a forged message with a real message's ID to get the real one rejected.
-    replay_guard.check_and_record(message.message_id, message.timestamp)
+    verify_message(message, sender_public_key_pem, replay_guard)
 
     # 4. Recover the one-time AES key (only our private key can).
-    session_key = rsa_module.rsa_decrypt(recipient_private_key_pem, b64decode(message.encrypted_key))
+    with _step("session_key"):
+        session_key = rsa_module.rsa_decrypt(
+            recipient_private_key_pem, b64decode(message.encrypted_key)
+        )
 
     # 5. Decrypt the body; AES-GCM also verifies its tag.
-    plaintext_bytes = aes_module.aes_decrypt(
-        session_key,
-        b64decode(message.nonce),
-        b64decode(message.ciphertext),
-        b64decode(message.tag),
-    )
-    try:
-        plaintext = plaintext_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise DecryptionError() from exc
+    with _step("body"):
+        plaintext_bytes = aes_module.aes_decrypt(
+            session_key,
+            b64decode(message.nonce),
+            b64decode(message.ciphertext),
+            b64decode(message.tag),
+        )
+        try:
+            plaintext = plaintext_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DecryptionError() from exc
 
     return DecryptedMessage(
         message_id=message.message_id,

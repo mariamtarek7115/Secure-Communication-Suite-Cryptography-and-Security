@@ -26,7 +26,7 @@ from Crypto.PublicKey import RSA
 from Crypto.Random import get_random_bytes
 
 from app.crypto import aes_module, hashing_module, hybrid_crypto, integrity_module, rsa_module
-from app.crypto.hybrid_crypto import decrypt_message, encrypt_message
+from app.crypto.hybrid_crypto import RECEIVE_STEPS, decrypt_message, encrypt_message, verify_message
 from app.crypto.rsa_module import generate_rsa_keypair, rsa_sign, rsa_verify
 from app.exceptions import (
     CryptoError,
@@ -359,3 +359,61 @@ class TestVerifyBeforeDecrypt:
 
         forged = rehash(message.model_copy(update={"sender": "mallory"}))
         assert_rejected_by(InvalidSignatureError, forged, bob, alice)
+
+
+class TestVerifyMessage:
+    """verify_message() runs steps 0-3 with only the sender's PUBLIC key (used by the
+    message details panel, so the sender can check their own sent message)."""
+
+    def test_genuine_message_verifies_without_any_private_key(self, message, alice, guard):
+        assert verify_message(message, alice[1], guard) is None
+
+    def test_forgery_is_rejected(self, message, mallory, guard):
+        with pytest.raises(InvalidSignatureError):
+            verify_message(message, mallory[1], guard)
+
+    def test_decrypts_nothing(self, message, alice, guard, monkeypatch):
+        def must_not_be_called(*args, **kwargs):
+            raise AssertionError("verify_message must not decrypt")
+
+        monkeypatch.setattr(hybrid_crypto.rsa_module, "rsa_decrypt", must_not_be_called)
+        monkeypatch.setattr(hybrid_crypto.aes_module, "aes_decrypt", must_not_be_called)
+        verify_message(message, alice[1], guard)
+
+
+class TestFailedStepIsNamed:
+    """Each rejection carries the name of the pipeline step that raised it (exc.step),
+    without changing the error type or message."""
+
+    def test_steps_are_listed_in_pipeline_order(self):
+        assert RECEIVE_STEPS == ("protocol", "content_hash", "signature", "freshness", "session_key", "body")
+
+    @pytest.mark.parametrize(
+        ("make_attack", "expected_step"),
+        [
+            (lambda m, a, b, x: resign(m.model_copy(update={"version": 2}), a[0]), "protocol"),
+            (lambda m, a, b, x: m.model_copy(update={"sender": "mallory"}), "content_hash"),
+            (lambda m, a, b, x: rehash(m.model_copy(update={"sender": "mallory"})), "signature"),
+            (lambda m, a, b, x: resign(m.model_copy(update={"timestamp": int(time.time()) - 600}), a[0]), "freshness"),
+            (lambda m, a, b, x: resign(m.model_copy(update={
+                "encrypted_key": b64encode(rsa_module.rsa_encrypt(x[1], b"k" * 32))}), a[0]), "session_key"),
+            (lambda m, a, b, x: resign(m.model_copy(update={"tag": flip_b64(m.tag)}), a[0]), "body"),
+        ],
+        ids=["protocol", "content_hash", "signature", "freshness", "session_key", "body"],
+    )
+    def test_each_step_names_itself(self, make_attack, expected_step, message, alice, bob, mallory):
+        attacked = make_attack(message, alice, bob, mallory)
+        with pytest.raises(CryptoError) as caught:
+            receive(attacked, bob, alice)
+        assert caught.value.step == expected_step
+
+    def test_step_does_not_change_the_generic_message(self, message, alice, bob, mallory):
+        # Wrong session key (step 4) and bad tag (step 5) still look identical to the caller.
+        wrong_key = resign(message.model_copy(update={
+            "encrypted_key": b64encode(rsa_module.rsa_encrypt(mallory[1], b"k" * 32))}), alice[0])
+        bad_tag = resign(message.model_copy(update={"tag": flip_b64(message.tag)}), alice[0])
+        with pytest.raises(DecryptionError) as first:
+            receive(wrong_key, bob, alice)
+        with pytest.raises(DecryptionError) as second:
+            receive(bad_tag, bob, alice)
+        assert str(first.value) == str(second.value)

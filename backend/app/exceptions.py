@@ -30,10 +30,17 @@ class SecureSuiteError(Exception):
 # ---------------------------------------------------------------------------
 
 class CryptoError(SecureSuiteError):
-    """Base class for all cryptographic failures."""
+    """Base class for all cryptographic failures.
+
+    `step` names the receive-pipeline step that raised the error (see
+    hybrid_crypto.RECEIVE_STEPS), or None if it was raised outside the pipeline.
+    It is set by hybrid_crypto and never changes the type or the message, so it
+    adds no information an attacker could use.
+    """
 
     http_status = 400
     default_message = "Cryptographic operation failed."
+    step: str | None = None
 
 
 class DecryptionError(CryptoError):
