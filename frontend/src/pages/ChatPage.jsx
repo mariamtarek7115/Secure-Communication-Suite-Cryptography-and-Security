@@ -13,8 +13,8 @@
 // session can decrypt a sent message. What you type is kept in this tab's memory so you can
 // see your own messages; after a page reload they show as "encrypted for <recipient>".
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { Alert, Badge, Fingerprint, LockIcon, SendIcon, ShieldIcon, Spinner, XIcon, CheckIcon } from '../components'
+import MessageDetailsPanel from '../components/MessageDetailsPanel'
 import { useAuth } from '../context/AuthContext'
 import { api, openSocket } from '../services/api'
 
@@ -57,6 +57,7 @@ export default function ChatPage() {
   const [sending, setSending] = useState(false)
   const [connection, setConnection] = useState('connecting') // connecting | live | offline
   const [showFingerprint, setShowFingerprint] = useState(false)
+  const [detailsId, setDetailsId] = useState(null)      // message whose details panel is open
   const [error, setError] = useState('')
 
   const activeRef = useRef(active)
@@ -89,6 +90,7 @@ export default function ChatPage() {
     setLoadingConversation(true)
     setMessages([])
     setShowFingerprint(false)
+    setDetailsId(null)
     setUnread((u) => ({ ...u, [active]: 0 }))
     api.getConversation(active)
       .then((views) => { if (!cancelled) setMessages(views) })
@@ -256,7 +258,7 @@ export default function ChatPage() {
         {!active ? (
           <div className="chat-placeholder">
             <ShieldIcon className="chat-placeholder-icon" />
-            <h2>End-to-end protected messaging</h2>
+            <h2>Encrypted in transit and at rest</h2>
             <p className="muted">
               Pick a contact. Every message is encrypted with AES-256-GCM, its key wrapped with the
               recipient&apos;s RSA key, and signed with yours. The server stores only ciphertext, and the
@@ -296,7 +298,15 @@ export default function ChatPage() {
               ) : messages.length === 0 ? (
                 <p className="muted small chat-empty">No messages yet. Say hello — it will be encrypted before it is stored.</p>
               ) : (
-                messages.map((view) => <MessageBubble key={view.encrypted.message_id} view={view} me={me} />)
+                messages.map((view) => (
+                  <MessageBubble
+                    key={view.encrypted.message_id}
+                    view={view}
+                    me={me}
+                    selected={view.encrypted.message_id === detailsId}
+                    onOpenDetails={setDetailsId}
+                  />
+                ))
               )}
               <div ref={endRef} />
             </div>
@@ -324,6 +334,10 @@ export default function ChatPage() {
           </>
         )}
       </section>
+
+      {detailsId && (
+        <MessageDetailsPanel messageId={detailsId} variant="drawer" onClose={() => setDetailsId(null)} />
+      )}
     </div>
   )
 }
@@ -334,10 +348,10 @@ function ConnectionBadge({ state }) {
   return <Badge status="fail"><span className="chat-dot offline" /> Offline</Badge>
 }
 
-function MessageBubble({ view, me }) {
+function MessageBubble({ view, me, selected, onOpenDetails }) {
   const { encrypted, decrypted, error } = view
   const mine = encrypted.sender === me
-  const details = `/messages/${encodeURIComponent(encrypted.message_id)}`
+  const openDetails = () => onOpenDetails(encrypted.message_id)
 
   let body
   let status
@@ -361,12 +375,23 @@ function MessageBubble({ view, me }) {
 
   return (
     <div className={`chat-row ${mine ? 'mine' : 'theirs'}`}>
-      <div className={`chat-bubble${!mine && !decrypted ? ' rejected' : ''}`}>
+      <div
+        className={`chat-bubble mdp-clickable${!mine && !decrypted ? ' rejected' : ''}${selected ? ' mdp-selected' : ''}`}
+        onClick={openDetails}
+      >
         <div className="chat-text">{body}</div>
         <div className="chat-meta">
           {status}
           <span>{formatTime(encrypted.timestamp)}</span>
-          <Link to={details} className="chat-details-link" title="Security details for this message">details</Link>
+          <button
+            type="button"
+            className="mdp-details-button chat-details-link"
+            title="Security details for this message"
+            aria-expanded={selected}
+            onClick={(event) => { event.stopPropagation(); openDetails() }}
+          >
+            details
+          </button>
         </div>
       </div>
     </div>
