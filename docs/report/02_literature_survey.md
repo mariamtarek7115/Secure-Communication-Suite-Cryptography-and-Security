@@ -221,8 +221,10 @@ TLS uses implicit sequence numbers, and this project uses unique identifiers com
 with a timestamp window.
 
 **How this project compares.** The suite combines TLS for data in transit with
-end-to-end, signed message encryption for data at rest, so messages remain encrypted in
-the server's database. Compared with Signal, it deliberately makes two simplifications:
+signed, message-level encryption for data at rest, so messages remain encrypted in
+the server's database. Unlike OpenPGP and Signal, it is not end-to-end encrypted: the
+server performs the encryption and decryption and holds users' unlocked private keys
+during a session (a trusted-server model). Compared with Signal, it deliberately makes two simplifications:
 private keys are held on the server (encrypted), so that all cryptography runs in Python
 as the specification requires, and it has no forward secrecy. These trade-offs are
 discussed in Chapter 7.
@@ -254,7 +256,7 @@ demonstrate a single primitive in isolation, often with insecure modes or reused
 in the skeleton code provided with this project.
 
 This project addresses that gap: a **modular, fully tested suite that integrates every
-primitive of the course end to end**, in which each design decision above is implemented
+primitive of the course into one working system**, in which each design decision above is implemented
 explicitly, each attack discussed in this chapter (tampering, forgery, replay, key
 substitution and padding oracles) is reproduced by an automated test, and each module can
 be examined on its own while still working as part of a complete, real-time messaging

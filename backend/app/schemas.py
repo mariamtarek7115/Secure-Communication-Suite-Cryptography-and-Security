@@ -68,7 +68,9 @@ class EncryptedMessage(BaseModel):
 
     Produced by `hybrid_crypto.encrypt_message()` on the sender's side and
     consumed by `hybrid_crypto.decrypt_message()` on the receiver's side.
-    The server only stores and forwards it: it can never read the content.
+    This is all the database stores: ciphertext and public data only. The server
+    decrypts it again only when the logged-in recipient opens it (trusted-server
+    model, see docs/architecture.md section 5).
     """
 
     # --- header (who, when, how) ---

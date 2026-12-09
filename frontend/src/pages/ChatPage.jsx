@@ -256,7 +256,7 @@ export default function ChatPage() {
         {!active ? (
           <div className="chat-placeholder">
             <ShieldIcon className="chat-placeholder-icon" />
-            <h2>End-to-end protected messaging</h2>
+            <h2>Encrypted in transit and at rest</h2>
             <p className="muted">
               Pick a contact. Every message is encrypted with AES-256-GCM, its key wrapped with the
               recipient&apos;s RSA key, and signed with yours. The server stores only ciphertext, and the

@@ -12,7 +12,7 @@ The interface contract says *what* each function does; this document says *why* 
 
 | Objective | Meaning | Provided by |
 |---|---|---|
-| **Confidentiality** | Only the recipient can read a message | AES-256-GCM (content) + RSA-OAEP (session key) + TLS (transport) |
+| **Confidentiality** | Nobody outside the trusted server can read a message: not a network eavesdropper, not someone with a copy of the database | AES-256-GCM (content) + RSA-OAEP (session key) + TLS (transport); see the trust model in section 5 |
 | **Integrity** | Any change to a message is detected | SHA-256 `content_hash` + AES-GCM tag |
 | **Authenticity** | The receiver knows who sent the message | RSA-PSS signature + public key fingerprints |
 | **Non-repudiation** | The sender cannot deny sending it | RSA-PSS (only the sender holds the private key) |
@@ -184,6 +184,38 @@ is good at: AES encrypts the data, RSA delivers the AES key.
 
 ## 5. Data protection: in transit and at rest
 
+### Trust model: a trusted server
+
+The suite protects messages **in transit and at rest**. It is **not end-to-end encrypted**:
+the server is trusted, and it performs all encryption and decryption.
+
+- **The server does the cryptography.** When a user sends a message, the server encrypts and
+  signs it (`hybrid_crypto.encrypt_message`). When the recipient opens it, the server
+  verifies and decrypts it (`hybrid_crypto.decrypt_message`) and returns the plaintext over
+  HTTPS. The browser never handles keys.
+- **The server holds unlocked private keys during a session.** Private keys are stored
+  encrypted with a key derived from the user's password. At login the server decrypts them
+  into memory and keeps them there until logout or token expiry, so it can sign and decrypt
+  on the user's behalf.
+- **Plaintext exists only in server memory.** It is present while a message is encrypted or
+  opened, and is never written to the database or to logs.
+
+What this design protects against, and what it does not:
+
+| Protected | Not protected |
+|---|---|
+| Network eavesdropping and tampering (TLS + message encryption and signatures) | A compromised or malicious running server, which can read the messages of logged-in users |
+| Theft of the database or a backup: only ciphertext, bcrypt hashes and encrypted private keys | Someone with access to server memory while users are logged in |
+| Tampering with stored messages (hash, signature and GCM tag are re-checked on every opening) | |
+| Forged, replayed or downgraded messages | |
+
+This trade-off keeps all cryptography in Python, as the project specification requires.
+True end-to-end encryption would move key storage, encryption and decryption into the
+users' browsers (e.g. with the WebCrypto API), so the server would only ever see ciphertext.
+This is listed as future work.
+
+### Encryption in transit and at rest
+
 **Two independent layers of encryption in transit (defence in depth):**
 
 ```
@@ -196,8 +228,9 @@ is good at: AES encrypts the data, RSA delivers the AES key.
 
 - **TLS** protects everything on the network, including passwords and tokens. It ends at
   the server.
-- **Hybrid encryption** protects message content end-to-end: the server stores and forwards
-  ciphertext it cannot read.
+- **Hybrid encryption** protects each message on its own, independently of TLS: the server
+  encrypts it for the recipient as soon as it arrives and stores only that ciphertext. The
+  server decrypts it again only when the logged-in recipient opens it.
 - Traffic captures (Wireshark) should show only TLS records. Messages stored in the
   database should show only ciphertext.
 
@@ -228,6 +261,7 @@ is good at: AES encrypts the data, RSA delivers the AES key.
 | User enumeration | Probe which usernames exist | Identical error for unknown user and wrong password | Not distinguishable |
 | Token forgery | Craft or extend a login token | HMAC-SHA-256 with server secret + expiry | `AuthenticationError` |
 | Nonce reuse | Same AES key + nonce used twice | Fresh session key and nonce per message | Prevented by design |
+| Compromised server | Attacker controls the running server | Out of scope: the server is trusted (section 5) | Not defended |
 
 Out of scope and known limitations are listed in section 10 of the
 [interface contract](interface_contract.md#10-design-decisions-and-known-limitations).

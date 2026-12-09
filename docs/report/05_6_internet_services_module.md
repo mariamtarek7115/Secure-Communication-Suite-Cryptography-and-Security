@@ -25,8 +25,8 @@ independent layers of protection:
    HTTP API and the real-time WebSocket channel, runs over TLS 1.3 [8] (HTTPS and WSS).
    This protects everything a request carries, including passwords at login and session
    tokens, against eavesdropping and modification on the network.
-2. **Message security.** Independently of TLS, each message is protected end to end by the
-   hybrid pipeline of Section 5.2: AES-256-GCM encryption under a fresh session key,
+2. **Message security.** Independently of TLS, each message is protected at the message level
+   by the hybrid pipeline of Section 5.2: AES-256-GCM encryption under a fresh session key,
    RSA-OAEP key transport and an RSA-PSS signature. The server stores and forwards only this
    encrypted form.
 
@@ -118,7 +118,9 @@ match the signed message header, so a message cannot be redirected by editing th
 **A design consequence.** The session key is encrypted only for the recipient, so even the
 sender's own session cannot decrypt a sent message. The chat page keeps what the user typed
 in browser memory to display it; after a page reload, sent messages are shown as
-"encrypted for *recipient*". This is visible evidence that the server cannot read messages.
+"encrypted for *recipient*". This shows that each message is encrypted for its recipient
+alone: the sender's own session holds no key that can open it. The server itself is trusted:
+it decrypts a message when the logged-in recipient opens it (Section 3).
 
 ### Real-Time Delivery over Secure WebSockets
 
