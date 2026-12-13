@@ -149,6 +149,27 @@ export const api = {
   // Runs one simulated attack on a demo message: { accepted, error, detected_by, ... }
   runTamperDemo: (attack) => request('/dashboard/tamper-demo', { method: 'POST', body: { attack } }),
 
+  // --- Crypto playground (throwaway DEMO keys only, never a user's real keys) ---
+  playgroundAesKeygen: () => request('/playground/aes/keygen', { method: 'POST' }),
+  playgroundAesEncrypt: (plaintext, key) =>
+    request('/playground/aes/encrypt', { method: 'POST', body: key ? { plaintext, key } : { plaintext } }),
+  // { key, nonce, ciphertext, tag } -> { plaintext, ... }; 400 DecryptionError if the tag fails
+  playgroundAesDecrypt: (fields) => request('/playground/aes/decrypt', { method: 'POST', body: fields }),
+  playgroundHkdf: ({ secret, salt, labels, length }) =>
+    request('/playground/hkdf', { method: 'POST', body: { secret, salt, labels, length } }),
+  playgroundSha256: (text) => request('/playground/sha256', { method: 'POST', body: { text } }),
+  playgroundHmac: (message, key) =>
+    request('/playground/hmac', { method: 'POST', body: key ? { message, key } : { message } }),
+  playgroundHmacVerify: (message, key, tag) =>
+    request('/playground/hmac/verify', { method: 'POST', body: { message, key, tag } }),
+  playgroundRsaPublicKey: () => request('/playground/rsa/public-key'),
+  playgroundRsaEncrypt: (plaintext) => request('/playground/rsa/encrypt', { method: 'POST', body: { plaintext } }),
+  playgroundRsaDecrypt: (ciphertext) => request('/playground/rsa/decrypt', { method: 'POST', body: { ciphertext } }),
+  playgroundRsaSign: (message) => request('/playground/rsa/sign', { method: 'POST', body: { message } }),
+  playgroundRsaVerify: (message, signature) =>
+    request('/playground/rsa/verify', { method: 'POST', body: { message, signature } }),
+  playgroundBenchmark: () => request('/playground/benchmark', { method: 'POST' }),
+
   health: () => request('/health', { auth: false }),
 }
 
