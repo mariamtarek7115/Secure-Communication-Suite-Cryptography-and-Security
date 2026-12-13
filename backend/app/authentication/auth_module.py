@@ -40,7 +40,12 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.crypto import hashing_module
 from app.database.models import User
-from app.exceptions import AuthenticationError, UserExistsError, WeakPasswordError
+from app.exceptions import (
+    AuthenticationError,
+    CurrentPasswordError,
+    UserExistsError,
+    WeakPasswordError,
+)
 from app.key_management import key_manager
 from app.security_log import EventType, security_log
 
@@ -158,16 +163,22 @@ def _record_key(username: str) -> str:
     return hashing_module.hmac_sha256(_record_key_secret, name.encode("utf-8")).hex()
 
 
-def _check_not_locked(username: str) -> None:
-    """Raise AuthenticationError if the account is currently locked."""
+def _lockout_message(username: str) -> str | None:
+    """The lockout message if the account is currently locked, else None."""
     now = time.monotonic()
     with _login_lock:
         record = _login_records.get(_record_key(username))
         if record is not None and record.locked_until > now:
             remaining = int(record.locked_until - now) + 1
-            raise AuthenticationError(
-                f"Too many failed login attempts. Try again in {remaining} seconds."
-            )
+            return f"Too many failed login attempts. Try again in {remaining} seconds."
+    return None
+
+
+def _check_not_locked(username: str) -> None:
+    """Raise AuthenticationError if the account is currently locked."""
+    message = _lockout_message(username)
+    if message:
+        raise AuthenticationError(message)
 
 
 def _record_failure(username: str) -> None:
@@ -274,6 +285,30 @@ def authenticate_user(db: Session, username: str, password: str) -> User:
         raise AuthenticationError()
     _record_success(username)
     return user
+
+
+def verify_current_password(db: Session, username: str, password: str, *, action: str) -> None:
+    """Confirm a logged-in user's current password before a sensitive action.
+
+    Used by key rotation. Shares the login lockout and the security dashboard:
+    - account locked out: refused, even with the right password;
+    - wrong password: counts toward the lockout and "Failed logins", and adds a
+      LOGIN_FAILED event "Wrong password (<action>)" for the user;
+    - right password: clears the failure count, like a successful login.
+
+    Raises CurrentPasswordError (HTTP 403, never 401: the login token is still
+    valid, so the user must stay logged in). The password is never recorded.
+    """
+    user = get_user(db, username) if isinstance(username, str) else None
+    lockout = _lockout_message(username)
+    if lockout:
+        _report_login_failure(user, f"Attempt during lockout ({action})")
+        raise CurrentPasswordError(lockout)
+    if user is None or not verify_password(password, user.password_hash):
+        _record_failure(username)
+        _report_login_failure(user, f"Wrong password ({action})")
+        raise CurrentPasswordError()
+    _record_success(username)
 
 
 # ---------------------------------------------------------------------------

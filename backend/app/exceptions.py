@@ -95,6 +95,26 @@ class AuthenticationError(SecureSuiteError):
     default_message = "Invalid credentials."
 
 
+class CurrentPasswordError(SecureSuiteError):
+    """The current password confirming a sensitive action (e.g. key rotation) was
+    wrong, or the account is locked out after too many failed attempts.
+
+    403, NOT 401: the login token is still valid, so the frontend must not log
+    the user out. 401 is reserved for a missing, invalid or expired token.
+    """
+
+    http_status = 403
+    default_message = "Wrong password."
+
+
+class KeyRotationError(SecureSuiteError):
+    """Key rotation failed for a reason that is not the user's fault (e.g. a stored
+    private key that cannot be decrypted with the verified password)."""
+
+    http_status = 500
+    default_message = "Key rotation failed. Please try again later."
+
+
 class UserExistsError(SecureSuiteError):
     """The username is already registered."""
 
