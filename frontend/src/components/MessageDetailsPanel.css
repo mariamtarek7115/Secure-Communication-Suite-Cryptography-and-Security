@@ -92,6 +92,11 @@
 .mdp-field { display: flex; flex-direction: column; gap: 4px; }
 .mdp-field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .mdp-field-label { font-weight: 600; font-size: 0.9rem; }
+.mdp-field-label .badge { margin-left: 8px; font-weight: 500; vertical-align: middle; }
+.mdp-field-missing {
+  margin: 0; padding: 6px 10px; background: var(--surface-2);
+  border-radius: var(--radius-small); font-style: italic;
+}
 .mdp-field-value {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 6px 6px 10px; background: var(--surface-2); border-radius: var(--radius-small);

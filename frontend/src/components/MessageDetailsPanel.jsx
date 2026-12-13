@@ -6,6 +6,10 @@
 // Data: api.getMessageDetails(id) -> GET /api/messages/{id}/details. The response holds
 // only public and encrypted data: never the plaintext, private keys or session keys.
 //
+// Encrypt to self (protocol v2): the session key is wrapped twice, for the recipient
+// (encrypted_key) and for the sender (encrypted_key_sender). `key_copy` says which copy the
+// viewer opened. A v1 message has no sender copy: its sender sees steps 4-5 as recipient-only.
+//
 // Used in two places:
 //   <MessageDetailsPanel messageId={id} variant="drawer" onClose={...} />  chat page, right side
 //   <MessageDetailsPanel messageId={id} />                                /messages/:messageId
@@ -18,6 +22,9 @@ import Fingerprint from './Fingerprint'
 import Spinner from './Spinner'
 import { CheckIcon, LockIcon, ShieldIcon, XIcon } from './Icons'
 import './MessageDetailsPanel.css'
+
+// Which envelope field holds each key copy.
+const KEY_COPY_FIELD = { recipient: 'encrypted_key', sender: 'encrypted_key_sender' }
 
 // Plain-language names for the checks, keyed by exception name.
 const ERROR_LABELS = {
@@ -45,7 +52,8 @@ const ALGORITHM_ROWS = [
 
 const ENVELOPE_ROWS = [
   ['ciphertext', 'Ciphertext', 'The message body, encrypted with the one-time session key.'],
-  ['encrypted_key', 'Encrypted session key', "The one-time AES key, encrypted with the recipient's RSA public key."],
+  ['encrypted_key', 'Encrypted session key (recipient copy)', "The one-time AES key, encrypted with the recipient's RSA public key."],
+  ['encrypted_key_sender', 'Encrypted session key (sender copy)', "The same AES key, encrypted with the sender's RSA public key, so the sender can reread the message."],
   ['nonce', 'Nonce', 'Unique per message; AES-GCM never reuses it with the same key.'],
   ['tag', 'Authentication tag', 'AES-GCM tag: any change to the ciphertext makes it fail.'],
   ['content_hash', 'Content hash', 'SHA-256 over every signed field (hex).'],
@@ -103,11 +111,11 @@ export default function MessageDetailsPanel({ messageId, variant = 'page', onClo
 
       {details && (
         <div className="mdp-body">
-          <Outcome verification={details.verification} />
+          <Outcome verification={details.verification} keyCopy={details.key_copy} />
           <Checklist steps={details.verification.steps} />
           <Participants details={details} />
           <Algorithms algorithms={details.algorithms} />
-          <EnvelopeFields envelope={details.envelope} sizes={details.sizes} />
+          <EnvelopeFields envelope={details.envelope} sizes={details.sizes} keyCopy={details.key_copy} />
 
           <section className="mdp-section">
             <Button variant="secondary" className="btn-small" onClick={() => setShowRaw((s) => !s)} aria-expanded={showRaw}>
@@ -131,13 +139,15 @@ export default function MessageDetailsPanel({ messageId, variant = 'page', onClo
   )
 }
 
-function Outcome({ verification }) {
+function Outcome({ verification, keyCopy }) {
   const { outcome, error } = verification
   if (outcome === 'verified') {
     return (
       <div className="mdp-outcome ok">
         <Badge status="ok"><CheckIcon /> Verified</Badge>
-        <span className="small">Every check passed before the message was decrypted.</span>
+        <span className="small">
+          Every check passed before the message was decrypted with your {keyCopy} key copy.
+        </span>
       </div>
     )
   }
@@ -146,7 +156,8 @@ function Outcome({ verification }) {
       <div className="mdp-outcome info">
         <Badge status="info"><LockIcon /> Sent by you</Badge>
         <span className="small">
-          Integrity and signature checked with public keys. Only the recipient can decrypt it.
+          Sent before sender copies were added. Integrity and signature checked with public keys;
+          only the recipient can decrypt it.
         </span>
       </div>
     )
@@ -227,7 +238,8 @@ function Algorithms({ algorithms }) {
   )
 }
 
-function EnvelopeFields({ envelope, sizes }) {
+function EnvelopeFields({ envelope, sizes, keyCopy }) {
+  const usedField = KEY_COPY_FIELD[keyCopy]
   return (
     <section className="mdp-section">
       <h3 className="mdp-heading">Envelope</h3>
@@ -235,13 +247,22 @@ function EnvelopeFields({ envelope, sizes }) {
         {ENVELOPE_ROWS.map(([key, label, hint]) => (
           <li key={key} className="mdp-field">
             <div className="mdp-field-head">
-              <span className="mdp-field-label">{label}</span>
-              <span className="small muted">{sizes[key]} bytes</span>
+              <span className="mdp-field-label">
+                {label}
+                {key === usedField && <Badge status="ok">opened with your key</Badge>}
+              </span>
+              {envelope[key] != null && <span className="small muted">{sizes[key]} bytes</span>}
             </div>
-            <div className="mdp-field-value">
-              <code title={envelope[key]}>{truncate(envelope[key])}</code>
-              <CopyButton value={envelope[key]} />
-            </div>
+            {envelope[key] != null ? (
+              <div className="mdp-field-value">
+                <code title={envelope[key]}>{truncate(envelope[key])}</code>
+                <CopyButton value={envelope[key]} />
+              </div>
+            ) : (
+              <p className="small muted mdp-field-missing">
+                Not present: sent before sender copies were added (protocol v1).
+              </p>
+            )}
             <span className="mdp-field-hint">{hint}</span>
           </li>
         ))}

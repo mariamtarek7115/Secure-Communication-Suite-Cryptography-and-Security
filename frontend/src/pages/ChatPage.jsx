@@ -3,15 +3,16 @@
 // Layout: contacts on the left, the conversation on the right, message input at the bottom.
 //
 // How a message travels:
-//   1. Send: POST /api/messages/send over HTTPS. The server encrypts it for the recipient
-//      (AES-256-GCM + RSA-OAEP), signs it (RSA-PSS) and stores only the ciphertext.
+//   1. Send: POST /api/messages/send over HTTPS. The server encrypts it (AES-256-GCM), wraps
+//      the session key with RSA-OAEP for the recipient AND for the sender (encrypt to self),
+//      signs it (RSA-PSS) and stores only the ciphertext.
 //   2. Live delivery: the server pushes the EncryptedMessage over the WSS connection.
-//   3. Open: the recipient's page asks GET /api/messages/{id}, which verifies the hash,
-//      signature and freshness, then decrypts. Failed checks are shown, never hidden.
+//   3. Open: both ends ask GET /api/messages/{id}, which verifies the hash, signature and
+//      freshness, then decrypts with the viewer's own key copy. Failed checks are shown,
+//      never hidden. So your own messages show text and "verified" after a reload too.
 //
-// The session key is encrypted for the recipient only, so not even the sender's own server
-// session can decrypt a sent message. What you type is kept in this tab's memory so you can
-// see your own messages; after a page reload they show as "encrypted for <recipient>".
+// Messages sent before sender copies were added (protocol version 1) can be opened only by
+// the recipient: the sender sees them locked (error "NoSenderCopy").
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Badge, Fingerprint, LockIcon, SendIcon, ShieldIcon, Spinner, XIcon, CheckIcon } from '../components'
 import MessageDetailsPanel from '../components/MessageDetailsPanel'
@@ -23,8 +24,12 @@ const CONTACTS_REFRESH_MS = 30_000       // online status refresh
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10_000]
 
 // Plaintext of messages sent from this tab: message_id -> text. Memory only (never stored),
-// kept at module level so it survives switching pages but not a reload.
+// kept at module level so it survives switching pages but not a reload. Only a fallback,
+// shown if the server could not re-open a just-sent message (e.g. a network error).
 const sentPlaintexts = new Map()
+
+// The sender views a version-1 message: there is no key copy for her (not a failed check).
+const NO_SENDER_COPY = 'NoSenderCopy'
 
 // What each failed check means, for rejected messages.
 const CHECK_LABELS = {
@@ -103,10 +108,15 @@ export default function ChatPage() {
     endRef.current?.scrollIntoView({ block: 'end' })
   }, [messages])
 
+  // Add a message once. A verified view replaces an unverified one for the same message
+  // (the send response and the live push can arrive in either order).
   const addMessage = useCallback((view) => {
-    setMessages((list) =>
-      list.some((m) => m.encrypted.message_id === view.encrypted.message_id) ? list : [...list, view],
-    )
+    setMessages((list) => {
+      const i = list.findIndex((m) => m.encrypted.message_id === view.encrypted.message_id)
+      if (i === -1) return [...list, view]
+      if (list[i].decrypted || !view.decrypted) return list
+      return list.map((m, j) => (j === i ? view : m))
+    })
   }, [])
 
   const touchContact = useCallback((username, timestamp) => {
@@ -133,13 +143,9 @@ export default function ChatPage() {
         if (encrypted.recipient === me) setUnread((u) => ({ ...u, [other]: (u[other] ?? 0) + 1 }))
         return
       }
-      if (encrypted.sender === me) {
-        // Sent from this or another of my tabs: only the recipient can open it.
-        addMessage({ encrypted, decrypted: null, error: 'NotRecipient' })
-        return
-      }
       try {
-        addMessage(await api.getMessage(encrypted.message_id)) // verify + decrypt on the server
+        // Verify + decrypt on the server, with my key copy (sent or received alike).
+        addMessage(await api.getMessage(encrypted.message_id))
       } catch (e) {
         setError(e.message)
       }
@@ -182,9 +188,14 @@ export default function ChatPage() {
     try {
       const encrypted = await api.sendMessage(active, text)
       sentPlaintexts.set(encrypted.message_id, text)
-      addMessage({ encrypted, decrypted: null, error: 'NotRecipient' })
       touchContact(active, encrypted.timestamp)
       setDraft('')
+      try {
+        // Open it like any stored message: verified with my sender key copy.
+        addMessage(await api.getMessage(encrypted.message_id))
+      } catch {
+        addMessage({ encrypted, decrypted: null, error: null }) // show the text kept in memory
+      }
     } catch (e) {
       setError(e.message)
     } finally {
@@ -261,8 +272,8 @@ export default function ChatPage() {
             <h2>Encrypted in transit and at rest</h2>
             <p className="muted">
               Pick a contact. Every message is encrypted with AES-256-GCM, its key wrapped with the
-              recipient&apos;s RSA key, and signed with yours. The server stores only ciphertext, and the
-              connection itself runs over HTTPS and WSS.
+              recipient&apos;s RSA key and with yours (so you can reread it), and signed with yours. The
+              server stores only ciphertext, and the connection itself runs over HTTPS and WSS.
             </p>
           </div>
         ) : (
@@ -353,17 +364,24 @@ function MessageBubble({ view, me, selected, onOpenDetails }) {
   const mine = encrypted.sender === me
   const openDetails = () => onOpenDetails(encrypted.message_id)
 
+  // Not opened, but no check failed: a version-1 message seen by its sender, or a just-sent
+  // message the server could not re-open yet (error null).
+  const unopened = !decrypted && mine && (error === NO_SENDER_COPY || !error)
+  const rejected = !decrypted && !unopened
+
   let body
   let status
-  if (mine) {
-    const text = sentPlaintexts.get(encrypted.message_id)
-    body = text ?? (
-      <span className="chat-sealed"><LockIcon /> Encrypted for {encrypted.recipient}. Only their private key can open it.</span>
-    )
-    status = <span className="chat-status"><LockIcon /> sent encrypted</span>
-  } else if (decrypted) {
+  if (decrypted) {
     body = decrypted.plaintext
     status = <span className="chat-status ok"><CheckIcon /> verified</span>
+  } else if (unopened) {
+    const text = sentPlaintexts.get(encrypted.message_id)
+    body = text ?? (
+      <span className="chat-sealed">
+        <LockIcon /> Sent before sender copies were added. Only {encrypted.recipient}&apos;s private key can open it.
+      </span>
+    )
+    status = <span className="chat-status"><LockIcon /> sent encrypted</span>
   } else {
     body = (
       <span className="chat-rejected">
@@ -376,7 +394,7 @@ function MessageBubble({ view, me, selected, onOpenDetails }) {
   return (
     <div className={`chat-row ${mine ? 'mine' : 'theirs'}`}>
       <div
-        className={`chat-bubble mdp-clickable${!mine && !decrypted ? ' rejected' : ''}${selected ? ' mdp-selected' : ''}`}
+        className={`chat-bubble mdp-clickable${rejected ? ' rejected' : ''}${selected ? ' mdp-selected' : ''}`}
         onClick={openDetails}
       >
         <div className="chat-text">{body}</div>
