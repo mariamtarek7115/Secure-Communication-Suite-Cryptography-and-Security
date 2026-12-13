@@ -97,3 +97,4 @@ over HTTP and HTTPS and writes the evidence to `docs/traffic_capture/` (see its 
 | Browser warns about the certificate | Run `mkcert -install` (step 2) and restart the browser. |
 | Chat shows "Offline" | The backend is not running, or `frontend/.env` points to the wrong `VITE_BACKEND_URL`. |
 | `Port 8000 is already in use` | Another backend is still running; close it, or set `PORT` in `.env` and `VITE_BACKEND_URL` in `frontend/.env`. |
+| Frontend crashes with `server.shouldUpgradeCallback is not a function` when the page opens over HTTPS | Your Node.js is too old (22.21.0 has this bug). Update it: `winget upgrade OpenJS.NodeJS.22`, then restart VS Code. |
