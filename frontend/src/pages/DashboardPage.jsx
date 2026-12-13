@@ -1,5 +1,8 @@
 // Security dashboard. Owner: Lujy.
 // - Statistics: messages verified / rejected, users, keys (GET /api/dashboard/stats)
+//   Real traffic and the tampering demo are counted separately: the tiles and "Blocked by check"
+//   are real messages and logins only; demo runs have their own tally (stats.demo).
+//   All counts are kept in server memory and reset when the server restarts.
 // - Tampering demo: run one attack, or all of them, against a real encrypted demo message and
 //   see which check catches it (GET /api/dashboard/attacks, POST /api/dashboard/tamper-demo)
 // - Security log: the logged-in user's recent security events
@@ -100,9 +103,16 @@ export default function DashboardPage() {
 
       {/* ---------- Statistics ---------- */}
       {stats && (
+        <p className="muted small">
+          <strong>Real traffic</strong> since the server started: real messages and logins only.
+          Counts are kept in memory and reset when the server restarts. Tampering-demo runs are
+          counted separately, below.
+        </p>
+      )}
+      {stats && (
         <div className="dash-tiles">
-          <StatTile label="Messages verified" value={stats.messages_verified} status="ok" />
-          <StatTile label="Messages rejected" value={stats.messages_rejected} status="fail" />
+          <StatTile label="Messages verified" value={stats.messages_verified} status="ok" hint="real traffic" />
+          <StatTile label="Rejections" value={stats.messages_rejected} status="fail" hint="real messages, per viewer" />
           <StatTile label="Users" value={show(stats.database.users)} />
           <StatTile label="Active keys" value={show(stats.database.active_keys)} />
           <StatTile label="Stored messages" value={show(stats.database.messages)} hint="ciphertext only" />
@@ -116,6 +126,7 @@ export default function DashboardPage() {
           <code>demo-bob</code>. The attack is applied in transit, then the receiver runs every
           check: content hash → signature → replay guard → decryption.
         </p>
+        {stats?.demo && <DemoTally demo={stats.demo} />}
 
         <div className="dash-demo">
           <ul className="dash-attacks" role="listbox" aria-label="Attacks">
@@ -184,8 +195,12 @@ export default function DashboardPage() {
 
       {/* ---------- Rejections by check ---------- */}
       {stats && (
-        <Card title="Blocked by check" icon={<ActivityIcon />}>
-          <p className="muted small">Messages rejected since the server started, by the check that stopped them.</p>
+        <Card title="Blocked by check (real traffic)" icon={<ActivityIcon />}>
+          <p className="muted small">
+            Rejections of real messages, by the check that stopped them, and failed logins, since the
+            server started. A message rejected for both its sender and its recipient counts twice.
+            Tampering-demo runs are not counted here.
+          </p>
           <ul className="dash-counts">
             {REJECTIONS.map((type) => (
               <li key={type}>
@@ -205,7 +220,7 @@ export default function DashboardPage() {
       {stats && (
         <Card title="My recent security events" icon={<FileIcon />}>
           {stats.recent_events.length === 0 ? (
-            <p className="muted">No events yet. Run an attack above, or send and open a message.</p>
+            <p className="muted">No events yet. Send or open a message, or run a demo attack above.</p>
           ) : (
             <div className="dash-table-wrap">
               <table className="dash-table">
@@ -231,6 +246,18 @@ export default function DashboardPage() {
         </Card>
       )}
     </div>
+  )
+}
+
+function DemoTally({ demo }) {
+  return (
+    <p className="small">
+      <Badge status="info">Demo results</Badge>{' '}
+      Demo attacks since the server started: <strong>{demo.rejected} rejected</strong> /{' '}
+      <strong>{demo.accepted} accepted</strong>
+      {demo.unexpected === 0 ? ' (control)' : `, ${demo.unexpected} not as expected`}.{' '}
+      <span className="muted">Not included in the real-traffic statistics.</span>
+    </p>
   )
 }
 
