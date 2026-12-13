@@ -31,6 +31,7 @@ from app.api import (
     key_routes,
     message_details_routes,
     message_routes,
+    playground_crypto_routes,
     playground_routes,
 )
 from app.config import Settings, get_settings
@@ -41,7 +42,7 @@ logger = logging.getLogger("secure_suite")
 
 ROUTE_MODULES = (
     auth_routes, key_routes, message_routes, message_details_routes,
-    dashboard_routes, playground_routes,
+    dashboard_routes, playground_routes, playground_crypto_routes,
 )
 
 API_VERSION = "1.0.0"
