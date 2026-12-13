@@ -40,8 +40,14 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.crypto import hashing_module
 from app.database.models import User
-from app.exceptions import AuthenticationError, UserExistsError, WeakPasswordError
+from app.exceptions import (
+    AuthenticationError,
+    CurrentPasswordError,
+    UserExistsError,
+    WeakPasswordError,
+)
 from app.key_management import key_manager
+from app.security_log import EventType, security_log
 
 # ---------------------------------------------------------------------------
 # Policy settings
@@ -142,27 +148,44 @@ class _LoginRecord:
     locked_until: float = 0.0
 
 
-_login_records: dict[str, _LoginRecord] = {}   # username -> record (in memory)
+_login_records: dict[str, _LoginRecord] = {}   # _record_key(username) -> record (in memory)
 _login_lock = threading.Lock()                 # requests run in several threads
+_record_key_secret = secrets.token_bytes(32)   # per server run; never stored
+
+
+def _record_key(username: str) -> str:
+    """Pseudonym for a username in the lockout table (HMAC-SHA-256, random per run).
+
+    Attempts for usernames that do not exist are locked out too, so the table
+    holds whatever names attackers try: they are kept only as this keyed hash.
+    """
+    name = username if isinstance(username, str) else repr(username)
+    return hashing_module.hmac_sha256(_record_key_secret, name.encode("utf-8")).hex()
+
+
+def _lockout_message(username: str) -> str | None:
+    """The lockout message if the account is currently locked, else None."""
+    now = time.monotonic()
+    with _login_lock:
+        record = _login_records.get(_record_key(username))
+        if record is not None and record.locked_until > now:
+            remaining = int(record.locked_until - now) + 1
+            return f"Too many failed login attempts. Try again in {remaining} seconds."
+    return None
 
 
 def _check_not_locked(username: str) -> None:
     """Raise AuthenticationError if the account is currently locked."""
-    now = time.monotonic()
-    with _login_lock:
-        record = _login_records.get(username)
-        if record is not None and record.locked_until > now:
-            remaining = int(record.locked_until - now) + 1
-            raise AuthenticationError(
-                f"Too many failed login attempts. Try again in {remaining} seconds."
-            )
+    message = _lockout_message(username)
+    if message:
+        raise AuthenticationError(message)
 
 
 def _record_failure(username: str) -> None:
     """Count one failed login; lock the account when the limit is reached."""
     now = time.monotonic()
     with _login_lock:
-        record = _login_records.setdefault(username, _LoginRecord())
+        record = _login_records.setdefault(_record_key(username), _LoginRecord())
         record.failures = [t for t in record.failures if now - t < FAILURE_WINDOW_SECONDS]
         record.failures.append(now)
         if len(record.failures) >= MAX_FAILED_ATTEMPTS:
@@ -173,14 +196,14 @@ def _record_failure(username: str) -> None:
 def _record_success(username: str) -> None:
     """A successful login clears the failure count."""
     with _login_lock:
-        _login_records.pop(username, None)
+        _login_records.pop(_record_key(username), None)
 
 
 def failed_attempts(username: str) -> int:
     """Number of recent failed logins for a username (for the security dashboard)."""
     now = time.monotonic()
     with _login_lock:
-        record = _login_records.get(username)
+        record = _login_records.get(_record_key(username))
         if record is None:
             return 0
         return sum(1 for t in record.failures if now - t < FAILURE_WINDOW_SECONDS)
@@ -227,23 +250,65 @@ def register_user(db: Session, username: str, password: str) -> User:
     return user
 
 
+def _report_login_failure(user: User | None, reason: str) -> None:
+    """Security dashboard: an event for a real user, only a count for an unknown name."""
+    if user is None:
+        security_log.count(EventType.LOGIN_FAILED)
+    else:
+        security_log.record(EventType.LOGIN_FAILED, username=user.username, detail=reason)
+
+
 def authenticate_user(db: Session, username: str, password: str) -> User:
     """Check a username and password. Returns the User.
 
     Raises AuthenticationError with the same message for an unknown user and a
     wrong password, and a lockout message after too many failures.
+
+    Every failure is reported to the security dashboard (LOGIN_FAILED). For an
+    existing user it is an event in their log; for an unknown username it is only
+    counted, so no attempted name is stored. The password is never recorded.
     """
-    _check_not_locked(username)
     user = get_user(db, username) if isinstance(username, str) else None
+    try:
+        _check_not_locked(username)
+    except AuthenticationError:
+        _report_login_failure(user, "Attempt during lockout")
+        raise
     if user is None:
         verify_password(password, _get_dummy_hash())   # same time cost as a real check
         _record_failure(username)
+        _report_login_failure(None, "Unknown username")
         raise AuthenticationError()
     if not verify_password(password, user.password_hash):
         _record_failure(username)
+        _report_login_failure(user, "Wrong password")
         raise AuthenticationError()
     _record_success(username)
     return user
+
+
+def verify_current_password(db: Session, username: str, password: str, *, action: str) -> None:
+    """Confirm a logged-in user's current password before a sensitive action.
+
+    Used by key rotation. Shares the login lockout and the security dashboard:
+    - account locked out: refused, even with the right password;
+    - wrong password: counts toward the lockout and "Failed logins", and adds a
+      LOGIN_FAILED event "Wrong password (<action>)" for the user;
+    - right password: clears the failure count, like a successful login.
+
+    Raises CurrentPasswordError (HTTP 403, never 401: the login token is still
+    valid, so the user must stay logged in). The password is never recorded.
+    """
+    user = get_user(db, username) if isinstance(username, str) else None
+    lockout = _lockout_message(username)
+    if lockout:
+        _report_login_failure(user, f"Attempt during lockout ({action})")
+        raise CurrentPasswordError(lockout)
+    if user is None or not verify_password(password, user.password_hash):
+        _record_failure(username)
+        _report_login_failure(user, f"Wrong password ({action})")
+        raise CurrentPasswordError()
+    _record_success(username)
 
 
 # ---------------------------------------------------------------------------

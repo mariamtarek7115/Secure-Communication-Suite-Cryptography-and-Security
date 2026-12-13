@@ -2,7 +2,7 @@
 
 Owner: Lujy. Contract: docs/interface_contract.md, section 9.
 
-    GET  /api/dashboard/stats          -> counts and the user's recent security events
+    GET  /api/dashboard/stats          -> real-traffic counts, the demo tally, the user's recent events
     GET  /api/dashboard/attacks        -> the attacks the tampering demo can run
     POST /api/dashboard/tamper-demo    {attack} -> what happened and which check caught it
 
@@ -12,12 +12,19 @@ The tampering demo encrypts a real message between two throwaway demo users with
 hybrid_crypto, applies one attack, then runs the real receive pipeline and reports
 which check rejected it. It never touches real users' keys or messages.
 
+Real traffic and the demo are counted SEPARATELY, so the statistics stay honest:
+`messages_verified`, `messages_rejected` and the per-check `events` come only from
+real messages and logins; demo runs go to the `demo` tally. Everything is kept in
+memory and resets when the server restarts.
+
 Other modules are imported as modules (e.g. hybrid_crypto.encrypt_message), not as
 names, so this file loads even while teammates' modules are still stubs.
 """
 
 import logging
+import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Callable
@@ -65,11 +72,21 @@ class DatabaseCounts(BaseModel):
     messages: int | None = None
 
 
+class DemoTally(BaseModel):
+    """Tampering-demo runs since the server started (never part of the real counts)."""
+    runs: int
+    rejected: int
+    accepted: int                     # the control message, or an attack that got through
+    unexpected: int                   # runs whose outcome differed from the expected one
+    by_check: dict[str, int]          # rejections per error name, e.g. {"IntegrityError": 6}
+
+
 class StatsResponse(BaseModel):
     database: DatabaseCounts
-    events: dict[str, int]            # total per EventType since the server started
-    messages_verified: int
-    messages_rejected: int
+    events: dict[str, int]            # REAL traffic: total per EventType since the server started
+    messages_verified: int            # real verifications (one per message and viewer)
+    messages_rejected: int            # real rejections (one per message, viewer and failed check)
+    demo: DemoTally                   # tampering demo only
     recent_events: list[SecurityEvent]   # the current user's newest events
 
 
@@ -204,6 +221,12 @@ ATTACKS: dict[str, Attack] = {
         "One bit of the RSA-encrypted AES key is flipped.",
         "encrypted_key", _flip("encrypted_key"), "IntegrityError",
     ),
+    "encrypted_key_sender": Attack(
+        "Modify the sender's key copy",
+        "One bit of the session key copy wrapped for the sender (encrypt to self) is "
+        "flipped. It is covered by the content hash and the signature like every other field.",
+        "encrypted_key_sender", _flip("encrypted_key_sender"), "IntegrityError",
+    ),
     "signature": Attack(
         "Modify the signature",
         "One bit of the RSA-PSS signature is flipped.",
@@ -304,6 +327,40 @@ _REJECTED_EVENTS = (
 )
 
 
+_demo_counts: Counter[str] = Counter()   # in memory, like the security log
+_demo_by_check: Counter[str] = Counter()
+_demo_lock = threading.Lock()
+
+
+def _record_demo(result: TamperDemoResponse) -> None:
+    """Add one demo run to the demo tally (the real counters are not touched)."""
+    with _demo_lock:
+        _demo_counts["runs"] += 1
+        _demo_counts["accepted" if result.accepted else "rejected"] += 1
+        if not result.behaved_as_expected:
+            _demo_counts["unexpected"] += 1
+        if result.error:
+            _demo_by_check[result.error] += 1
+
+
+def demo_tally() -> DemoTally:
+    with _demo_lock:
+        return DemoTally(
+            runs=_demo_counts["runs"],
+            rejected=_demo_counts["rejected"],
+            accepted=_demo_counts["accepted"],
+            unexpected=_demo_counts["unexpected"],
+            by_check=dict(_demo_by_check),
+        )
+
+
+def reset_demo_tally() -> None:
+    """Forget all demo runs (used by tests)."""
+    with _demo_lock:
+        _demo_counts.clear()
+        _demo_by_check.clear()
+
+
 def _database_counts() -> DatabaseCounts:
     """Row counts. Returns empty counts if the database is not set up yet."""
     try:
@@ -326,13 +383,14 @@ def _database_counts() -> DatabaseCounts:
 
 @router.get("/stats", response_model=StatsResponse)
 def stats(username: str = Depends(get_current_username)) -> StatsResponse:
-    """System-wide counts, plus the most recent security events concerning the caller."""
+    """Real-traffic counts, the demo tally, and the caller's most recent security events."""
     counts = security_log.counts()
     return StatsResponse(
         database=_database_counts(),
         events=counts,
         messages_verified=counts[EventType.MESSAGE_VERIFIED.value],
         messages_rejected=sum(counts[e.value] for e in _REJECTED_EVENTS),
+        demo=demo_tally(),
         recent_events=security_log.recent(limit=20, username=username),
     )
 
@@ -366,6 +424,8 @@ def tamper_demo(
     except ValueError as exc:
         raise CryptoError(str(exc)) from exc
     outcome = f"rejected by {result.error}" if result.error else "accepted"
+    _record_demo(result)
+    # A TAMPER_DEMO event only: never a rejection event, so the real counters stay honest.
     security_log.record(
         EventType.TAMPER_DEMO, username=username, detail=f"{result.title}: {outcome}"
     )

@@ -59,8 +59,8 @@ class SendRequest(BaseModel):
 class MessageView(BaseModel):
     """One stored message as the user sees it (message details panel, chat)."""
     encrypted: EncryptedMessage
-    decrypted: DecryptedMessage | None   # None when a check failed or the user is the sender
-    error: str | None                    # name of the failed check, or "NotRecipient"
+    decrypted: DecryptedMessage | None   # None when a check failed, or for "NoSenderCopy"
+    error: str | None                    # name of the failed check, or "NoSenderCopy"
 
 
 class Contact(BaseModel):

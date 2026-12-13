@@ -34,7 +34,6 @@ from app.exceptions import (
     AuthenticationError,
     ExpiredMessageError,
     IntegrityError,
-    KeyNotFoundError,
     ReplayError,
 )
 from app.key_management import key_manager, key_storage
@@ -214,10 +213,10 @@ class TestOpenMessage:
         with pytest.raises(ExpiredMessageError):
             communication.open_message(users, "bob", msg.message_id)
 
-    def test_sender_cannot_decrypt(self, users):
+    def test_sender_opens_with_her_own_key_copy(self, users):
         msg = communication.send_message(users, "alice", "bob", SECRET_TEXT)
-        with pytest.raises(KeyNotFoundError):
-            communication.open_message(users, "alice", msg.message_id)
+        opened = communication.open_message(users, "alice", msg.message_id)
+        assert opened.plaintext == SECRET_TEXT and opened.key_copy == "sender"
 
     def test_third_party_gets_not_found(self, users):
         add_user(users, "carol")
@@ -306,11 +305,13 @@ class TestReading:
         rows = communication.get_conversation_rows(users, "alice", "bob")
         assert [r.message_id for r in rows] == [a.message_id, b.message_id]
 
-    def test_view_marks_sent_messages(self, users):
+    def test_view_opens_sent_messages_for_the_sender(self, users):
         msg = communication.send_message(users, "alice", "bob", SECRET_TEXT)
         row = stored_row(users, msg.message_id)
         view = communication.view_message(users, "alice", row)
-        assert view["decrypted"] is None and view["error"] == communication.NOT_RECIPIENT
+        assert view["error"] is None
+        assert view["decrypted"].plaintext == SECRET_TEXT
+        assert view["decrypted"].key_copy == "sender"
 
     def test_contacts_exclude_self_and_sort_by_recent_chat(self, users):
         add_user(users, "carol")
@@ -374,8 +375,9 @@ class TestRoutes:
         communication.send_message(users, "bob", "alice", "hello alice")
         client = client_as(app, "bob")
         views = client.get("/api/messages/conversation/alice").json()
-        assert [v["error"] for v in views] == [None, "NotRecipient"]
+        assert [v["error"] for v in views] == [None, None]
         assert views[0]["decrypted"]["plaintext"] == "hello bob"
+        assert views[1]["decrypted"]["plaintext"] == "hello alice"
         contacts = client.get("/api/messages/contacts").json()
         assert [c["username"] for c in contacts] == ["alice"]
 
