@@ -505,6 +505,19 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 | GET | `/api/dashboard/attacks` | none | `list[{attack, title, description, expected_error, expected_check}]` | yes |
 | POST | `/api/dashboard/tamper-demo` | `{attack}` | `{attack, title, description, tampered_field, original_value, tampered_value, accepted, error, detected_by, expected_error, behaved_as_expected, decrypted_plaintext}` | yes |
 | GET | `/api/messages/{message_id}/details` | none | `MessageDetails`: envelope, fingerprints, per-step verification results, raw stored JSON | yes |
+| POST | `/api/playground/aes/keygen` | none | `{algorithm, key, key_bytes, execution_time_ms}` | yes |
+| POST | `/api/playground/aes/encrypt` | `{plaintext, key?}` | `{key, nonce, ciphertext, tag, plaintext_bytes, ciphertext_bytes, key_was_generated, execution_time_ms}` | yes |
+| POST | `/api/playground/aes/decrypt` | `{key, nonce, ciphertext, tag}` | `{plaintext, plaintext_b64, tag_verified, execution_time_ms}`; 400 `DecryptionError` if the tag fails | yes |
+| POST | `/api/playground/hkdf` | `{secret?, salt?, labels, length}` | `{secret, secret_was_generated, salt, key_bytes, keys: [{label, key}], execution_time_ms}` | yes |
+| POST | `/api/playground/sha256` | `{text}` | `{algorithm, digest_hex, digest_bytes, input_bytes, execution_time_ms}` | yes |
+| POST | `/api/playground/hmac` | `{message, key?}` | `{algorithm, key, key_bytes, key_was_generated, tag, tag_bytes, execution_time_ms}` | yes |
+| POST | `/api/playground/hmac/verify` | `{message, key, tag}` | `{algorithm, valid, execution_time_ms}` | yes |
+| GET | `/api/playground/rsa/public-key` | none | `{algorithm, key_bits, public_key_pem, fingerprint, max_plaintext_bytes}` (demo key) | yes |
+| POST | `/api/playground/rsa/encrypt` | `{plaintext}` (max 190 UTF-8 bytes) | `{algorithm, ciphertext, plaintext_bytes, ciphertext_bytes, max_plaintext_bytes, execution_time_ms}` | yes |
+| POST | `/api/playground/rsa/decrypt` | `{ciphertext}` | `{algorithm, plaintext, plaintext_b64, execution_time_ms}`; 400 `DecryptionError` if rejected | yes |
+| POST | `/api/playground/rsa/sign` | `{message}` | `{algorithm, signature, signature_bytes, execution_time_ms}` | yes |
+| POST | `/api/playground/rsa/verify` | `{message, signature}` | `{algorithm, valid, execution_time_ms}` | yes |
+| POST | `/api/playground/benchmark` | none (fixed workload) | `{note, results: [{operation, algorithm, data_bytes, runs, median_ms}], comparisons: [{label, aes_ms, rsa_ms, ratio}], execution_time_ms}` | yes |
 | WS | `/ws?token=<token>` | none | pushes `EncryptedMessage` JSON | yes |
 
 `GET /api/messages/{message_id}/details` (Mariam Tarek) feeds the **message details panel**.
@@ -515,6 +528,14 @@ sender runs steps 0-3 with public keys only and sees steps 4-5 as `recipient_onl
 (`key_copy: null`). The envelope includes `encrypted_key_sender` (`null` for version 1).
 It never returns the plaintext, private keys, session keys or server secrets;
 non-participants get 404.
+
+**Crypto playground** (`/api/playground/...`; AES and HKDF by Mariam Ibrahim, the rest by
+Mariam Tarek): every route needs a login token, and every response has `Cache-Control: no-store`.
+Validation errors never echo the input. Inputs are size-limited (text up to 10,000 characters,
+RSA plaintext up to 190 bytes, HMAC keys 16-64 bytes); there is no rate limit. All keys are throwaway
+demo keys. The RSA demo key pair is generated once per server run, in memory only: it is separate
+from users' keys and from the dashboard's tampering-demo keys, is never stored in the database, and
+its private key is never returned. Benchmark timings are indicative (they depend on the machine).
 
 `GET /api/messages/{message_id}` returns the message itself: when a check
 fails, `decrypted` is `null` and `error` names the failed check (e.g. `"InvalidSignatureError"`).
