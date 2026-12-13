@@ -80,11 +80,20 @@ SecureSuiteError                 base class for everything below
 Already implemented. Summary:
 
 - **`EncryptedMessage`**: the wire format. Header (`version`, `message_id`, `sender`,
-  `recipient`, `timestamp`, `algorithms`), encrypted content (`encrypted_key`, `nonce`,
-  `ciphertext`, `tag`, base64) and integrity fields (`content_hash` hex, `signature` base64).
+  `recipient`, `timestamp`, `algorithms`), encrypted content (`encrypted_key`,
+  `encrypted_key_sender`, `nonce`, `ciphertext`, `tag`, base64) and integrity fields
+  (`content_hash` hex, `signature` base64).
   - `signing_payload() -> bytes`: canonical bytes covering every field except
-    `content_hash` and `signature`. **This is what gets hashed and signed.**
-- **`DecryptedMessage`**: returned only when every check passed.
+    `content_hash` and `signature`. **This is what gets hashed and signed.** When
+    `encrypted_key_sender` is `None` (version 1) it is left out, so a version-1 payload is
+    byte-identical to what version 1 signed.
+- **Protocol versions.** `PROTOCOL_VERSION = 2` is what the server sends;
+  `SUPPORTED_VERSIONS = (1, 2)` is what it accepts.
+  - **v1**: the session key is wrapped for the recipient only (`encrypted_key`).
+  - **v2 (encrypt to self)**: it is also wrapped for the sender (`encrypted_key_sender`,
+    RSA-OAEP under the sender's public key). The body is still encrypted once.
+- **`DecryptedMessage`**: returned only when every check passed. `key_copy` is
+  `"recipient"` or `"sender"`: which wrapped session key was opened.
 - **`Algorithms`**: algorithm names, sent with each message.
 - **`b64encode(bytes) -> str`**, **`b64decode(str) -> bytes`**.
 
@@ -128,6 +137,9 @@ def rsa_sign(private_key_pem: bytes, data: bytes) -> bytes
 
 def rsa_verify(public_key_pem: bytes, data: bytes, signature: bytes) -> bool
     """True if the signature is valid for data, False otherwise. Never raises on a bad signature."""
+
+def public_key_from_private(private_key_pem: bytes) -> bytes
+    """The public key PEM of a private key. Used to wrap the sender's key copy."""
 ```
 
 ### 4.3 `hashing_module.py`: hashing + HMAC *(Lujy)*
@@ -188,12 +200,17 @@ def encrypt_message(
 
 def decrypt_message(
     message: EncryptedMessage,
-    recipient_private_key_pem: bytes,
+    private_key_pem: bytes,            # the reader's own private key
     sender_public_key_pem: bytes,
     replay_guard: ReplayGuard,
+    *,
+    key_copy: Literal["recipient", "sender"] = "recipient",
 ) -> DecryptedMessage
-    """Raises CryptoError (unsupported version/algorithms), IntegrityError,
-    InvalidSignatureError, ReplayError, ExpiredMessageError or DecryptionError."""
+    """Opens encrypted_key (recipient) or encrypted_key_sender (sender).
+    Raises CryptoError (unsupported version/algorithms, or a sender copy missing
+    or not allowed for the version), IntegrityError, InvalidSignatureError,
+    ReplayError, ExpiredMessageError or DecryptionError. Raises KeyNotFoundError,
+    before any check, if key_copy="sender" and the message is version 1."""
 
 def verify_message(
     message: EncryptedMessage,
@@ -204,6 +221,7 @@ def verify_message(
     private key and decrypts nothing. decrypt_message() calls it first."""
 
 RECEIVE_STEPS = ("protocol", "content_hash", "signature", "freshness", "session_key", "body")
+SENDER_COPY_VERSION = 2    # first version with encrypted_key_sender
 ```
 
 Every `CryptoError` raised by the receive pipeline has `exc.step` set to the name of the
@@ -215,18 +233,22 @@ generic errors; the message details panel uses `step` to show which check failed
 1. `session_key = generate_aes_key()`
 2. `nonce, ciphertext, tag = aes_encrypt(session_key, plaintext.encode())`
 3. `encrypted_key = rsa_encrypt(recipient_public_key_pem, session_key)`
-4. Build the `EncryptedMessage` header and encrypted content (base64).
+   and `encrypted_key_sender = rsa_encrypt(public_key_from_private(sender_private_key_pem), session_key)`
+4. Build the `EncryptedMessage` header and encrypted content (base64), `version = 2`.
 5. `content_hash = sha256_hex(message.signing_payload())`
 6. `signature = rsa_sign(sender_private_key_pem, message.signing_payload())`
 
 **Receive pipeline** (verify *before* decrypt; cheapest checks first):
 
-0. `version` and `algorithms` must equal what v1 supports → `CryptoError` (blocks downgrades)
+0. `version` in `SUPPORTED_VERSIONS` and `algorithms` equal to what is supported; a sender
+   copy present if and only if `version >= 2` → `CryptoError` (blocks downgrades, and a v2
+   message whose sender copy was removed)
 1. `check_content_hash(message)` → `IntegrityError`
 2. `rsa_verify(sender_public_key_pem, payload, signature)` → `InvalidSignatureError`
 3. `replay_guard.check_and_record(message_id, timestamp)` → `ReplayError` / `ExpiredMessageError`
    (done after the signature check, so forged messages cannot "use up" a real message's ID)
-4. `session_key = rsa_decrypt(recipient_private_key_pem, encrypted_key)` → `DecryptionError`
+4. `session_key = rsa_decrypt(private_key_pem, encrypted_key)` (recipient) or
+   `rsa_decrypt(private_key_pem, encrypted_key_sender)` (sender) → `DecryptionError`
 5. `plaintext = aes_decrypt(session_key, nonce, ciphertext, tag)` → `DecryptionError`
 6. Return `DecryptedMessage` with `sender_fingerprint = fingerprint(sender_public_key_pem)`.
 
@@ -408,7 +430,8 @@ def send_message(db: Session, sender: str, recipient: str, plaintext: str) -> En
 def get_inbox(db: Session, username: str) -> list[EncryptedMessage]
 
 def open_message(db: Session, username: str, message_id: str) -> DecryptedMessage
-    """Calls decrypt_message() with the user's unlocked private key."""
+    """Calls decrypt_message() with the user's unlocked private key: the recipient's
+    key with key_copy="recipient", or the sender's signing key with key_copy="sender"."""
 
 # websocket_manager.py
 class WebSocketManager:
@@ -440,9 +463,13 @@ Freshness is checked by a guard whose clock is the time the server stored the me
 raises `ExpiredMessageError`. Hash, signature and GCM tag are re-verified on every opening. Each
 message's outcome is recorded in the security log once per server run.
 
-**The sender cannot decrypt their own message:** the session key is encrypted for the recipient
-only. `view_message()` returns `error: "NotRecipient"` to the sender; the chat page shows the text
-the user typed from browser memory instead.
+**Encrypt to self: both ends can read a message.** A version-2 message carries the session key
+twice. The recipient opens `encrypted_key` with the key the message was sent to
+(`recipient_key_id`); the sender opens `encrypted_key_sender` with the key that signed it
+(`sender_key_id`). Both use the same `created_at` freshness guard, so an old stored message
+opens for either side. Anyone else gets 404. A **version-1** message has no sender copy: the
+recipient still opens it, and `view_message()` returns `error: "NoSenderCopy"` to the sender
+(not a failed check; the chat shows "Sent before sender copies were added").
 
 ---
 
@@ -472,12 +499,16 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 
 `GET /api/messages/{message_id}/details` (Mariam Tarek) feeds the **message details panel**.
 It returns each of the six receive steps as `passed`, `failed`, `not_run` or
-`recipient_only` (the sender can run steps 0-3 with public keys only). It never returns the
-plaintext, private keys, session keys or server secrets; non-participants get 404.
+`recipient_only`, plus `key_copy` (`"recipient"`, `"sender"`, or `null`). For a version-2
+message both ends run all six steps with their own key copy. For a version-1 message the
+sender runs steps 0-3 with public keys only and sees steps 4-5 as `recipient_only`
+(`key_copy: null`). The envelope includes `encrypted_key_sender` (`null` for version 1).
+It never returns the plaintext, private keys, session keys or server secrets;
+non-participants get 404.
 
 `GET /api/messages/{message_id}` returns the message itself: when a check
 fails, `decrypted` is `null` and `error` names the failed check (e.g. `"InvalidSignatureError"`).
-For the sender of the message, `error` is `"NotRecipient"` (section 8). Message responses carry
+For the sender of a version-1 message, `error` is `"NoSenderCopy"` (section 8). Message responses carry
 `Cache-Control: no-store`. `POST /api/messages/send` returns 201, and 422 for an unknown recipient,
 yourself or an empty message. The WebSocket closes with code 4401 for a missing, invalid, expired
 or revoked token (re-checked every 15 s while open) and 4403 for a foreign `Origin`.
@@ -505,5 +536,10 @@ or revoked token (re-checked every 15 s while open) and 4403 for a foreign `Orig
 - **Messages use signatures, not HMAC.** An HMAC key is shared, so the recipient
   could forge a message "from" the sender. A signature proves the sender alone made it
   (non-repudiation).
+- **Encrypt to self.** Version-2 messages wrap the session key for the sender too, so the
+  sender can reread her messages. AES-GCM is not key-committing ("invisible salamanders"):
+  two different key copies could in theory open one ciphertext to two texts. Not exploitable
+  here, because the server builds each message from one plaintext and one key; see
+  [architecture.md, section 4.2](architecture.md#42-sending-a-message-hybrid-encryption).
 - **Replay cache is in memory.** Restarting the server clears it. Acceptable for this
   project; the timestamp window still blocks old replays.
