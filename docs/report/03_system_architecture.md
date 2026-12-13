@@ -29,6 +29,11 @@ TARGET: 4 to 5 pages.
 
 ## Data Protection in Transit and at Rest
 
+<!-- Must state the trust model explicitly (sections 5.2 and 5.6 refer to it): the server
+     performs all encryption and decryption and holds users' unlocked private keys during
+     a session, so messages are encrypted in transit and at rest, NOT end-to-end.
+     Source: docs/architecture.md section 5, "Trust model: a trusted server". -->
+
 ## Threat Model
 
 ## Technology Stack

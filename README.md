@@ -87,6 +87,7 @@ over HTTP and HTTPS and writes the evidence to `docs/traffic_capture/` (see its 
 | Replay | Unique message IDs and a signed timestamp checked against a 5-minute window. |
 | Storage | The database holds only encrypted messages; private keys are encrypted with the user's password. |
 | Live delivery | `wss://.../ws?token=<token>` pushes the encrypted message; the recipient's session verifies and decrypts it over HTTPS. |
+| Trust model | The server performs encryption and decryption and holds a user's unlocked private keys while they are logged in. Messages are encrypted in transit and at rest, not end-to-end (see `docs/architecture.md`, section 5). |
 
 ## Troubleshooting
 

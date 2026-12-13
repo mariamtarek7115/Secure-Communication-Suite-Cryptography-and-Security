@@ -12,7 +12,7 @@ export default function AuthLayout({ title, subtitle, children, footer }) {
         {footer && <div className="auth-footer">{footer}</div>}
       </div>
       <p className="auth-note">
-        End-to-end protected with AES-256-GCM, RSA-2048 (OAEP + PSS) and SHA-256.
+        Encrypted in transit and at rest with AES-256-GCM, RSA-2048 (OAEP + PSS) and SHA-256.
       </p>
     </div>
   )

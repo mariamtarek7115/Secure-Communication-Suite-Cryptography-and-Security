@@ -74,7 +74,9 @@ class EncryptedMessage(BaseModel):
     Produced by `hybrid_crypto.encrypt_message()` and opened by
     `hybrid_crypto.decrypt_message()` for the recipient (with `encrypted_key`)
     or the sender (with `encrypted_key_sender`).
-    This is all the database stores: ciphertext and public data only.
+    This is all the database stores: ciphertext and public data only. The server
+    decrypts it again only when the logged-in recipient or sender opens it
+    (trusted-server model, see docs/architecture.md section 5). 
     """
 
     # --- header (who, when, how) ---
