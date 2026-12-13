@@ -37,9 +37,11 @@ everything older than five minutes (ExpiredMessageError). Instead:
   with ExpiredMessageError.
 - Integrity, signature and the AES-GCM tag are re-verified on EVERY opening.
 
-Security events (contract 4.7): each message's verification outcome is
-recorded once per server run, so reloading a conversation does not flood the
-dashboard with duplicate events.
+Security events (contract 4.7): each outcome (verified, or the check that
+failed) is recorded once per message, viewer and server run, so reloading a
+conversation does not flood the dashboard with duplicate events. A message that
+fails a check after it was verified is still recorded, and the sender and the
+recipient each get their own event.
 """
 
 import threading
@@ -63,7 +65,7 @@ from app.exceptions import (
 )
 from app.key_management import key_manager
 from app.schemas import DecryptedMessage, EncryptedMessage
-from app.security_log import EventType, security_log
+from app.security_log import EventType, event_type_for, security_log
 
 MAX_PLAINTEXT_LENGTH = 4000      # characters per message
 DEFAULT_LIMIT = 200              # messages returned per inbox / conversation request
@@ -233,16 +235,23 @@ def list_contacts(db: Session, username: str) -> list[dict]:
 # Opening (verify, then decrypt)
 # ---------------------------------------------------------------------------
 
-_logged_outcomes: set[str] = set()     # message IDs whose outcome is already in the security log
+# (message_id, viewer, event type) already in the security log during this server run.
+_logged_outcomes: set[tuple[str, str, str]] = set()
 _logged_lock = threading.Lock()
 
 
-def _first_time(message_id: str) -> bool:
-    """True the first time a message's verification outcome is seen (per server run)."""
+def _first_time(message_id: str, username: str, event_type: EventType) -> bool:
+    """True the first time this viewer gets this outcome for this message (per server run).
+
+    Reloading a conversation does not repeat an event, but a message that later
+    fails a check is still logged, and the sender and the recipient each get
+    their own event (a message rejected for both counts as two rejections).
+    """
+    key = (message_id, username, EventType(event_type).value)
     with _logged_lock:
-        if message_id in _logged_outcomes:
+        if key in _logged_outcomes:
             return False
-        _logged_outcomes.add(message_id)
+        _logged_outcomes.add(key)
         return True
 
 
@@ -288,11 +297,11 @@ def open_stored_message(db: Session, username: str, row: Message) -> DecryptedMe
             message, private_key, sender_public_key, guard, key_copy=key_copy
         )
     except CryptoError as exc:
-        if _first_time(row.message_id):
+        if _first_time(row.message_id, username, event_type_for(exc)):
             security_log.record_crypto_failure(exc, username=username, message_id=row.message_id)
         raise
 
-    if _first_time(row.message_id):
+    if _first_time(row.message_id, username, EventType.MESSAGE_VERIFIED):
         security_log.record(
             EventType.MESSAGE_VERIFIED, username=username, message_id=row.message_id
         )
