@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.authentication import auth_module
 from app.authentication.dependencies import get_current_username
 from app.crypto import hashing_module, rsa_module
 from app.database.models import Base, Key, User
@@ -37,14 +38,17 @@ teammates_ready = pytest.mark.skipif(
 def fast_scrypt(monkeypatch):
     """Lower scrypt's cost so the tests run fast. The real code uses N = 2**17."""
     monkeypatch.setattr(key_storage, "SCRYPT_N", 2**10)
+    monkeypatch.setattr(auth_module, "BCRYPT_ROUNDS", 4)   # real code: 12
 
 
 @pytest.fixture(autouse=True)
 def clear_unlocked_keys():
     """Every test starts with no user logged in."""
     key_manager._unlocked.clear()
+    auth_module._login_records.clear()
     yield
     key_manager._unlocked.clear()
+    auth_module._login_records.clear()
 
 
 @pytest.fixture
@@ -79,7 +83,7 @@ def client_as_alice(app):
 
 
 def add_user(db, username: str = "alice") -> None:
-    db.add(User(username=username, password_hash="not-a-real-hash"))
+    db.add(User(username=username, password_hash=auth_module.hash_password(PASSWORD)))
     db.commit()
 
 
@@ -307,8 +311,9 @@ class TestKeyRoutes:
         assert body["public_key_pem"] == key_manager.get_public_key(db, "alice").decode("ascii")
         assert body["fingerprint"] == key_manager.get_fingerprint(db, "alice")
 
-    def test_rotate_with_wrong_password_returns_401(self, db, client_as_alice):
+    def test_rotate_with_wrong_password_returns_403(self, db, client_as_alice):
+        # 403, not 401: a 401 makes the frontend log the user out.
         add_user(db)
         key_manager.create_user_keys(db, "alice", PASSWORD)
         response = client_as_alice.post("/api/keys/rotate", json={"password": WRONG_PASSWORD})
-        assert response.status_code == 401
+        assert response.status_code == 403

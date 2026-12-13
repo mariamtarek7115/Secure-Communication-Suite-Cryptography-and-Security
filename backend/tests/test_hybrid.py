@@ -16,6 +16,7 @@ A warning in the pytest summary lists which stand-ins are still in use.
 
 import hashlib
 import hmac
+import json
 import threading
 import time
 import warnings
@@ -26,7 +27,7 @@ from Crypto.PublicKey import RSA
 from Crypto.Random import get_random_bytes
 
 from app.crypto import aes_module, hashing_module, hybrid_crypto, integrity_module, rsa_module
-from app.crypto.hybrid_crypto import decrypt_message, encrypt_message
+from app.crypto.hybrid_crypto import RECEIVE_STEPS, decrypt_message, encrypt_message, verify_message
 from app.crypto.rsa_module import generate_rsa_keypair, rsa_sign, rsa_verify
 from app.exceptions import (
     CryptoError,
@@ -34,6 +35,7 @@ from app.exceptions import (
     ExpiredMessageError,
     IntegrityError,
     InvalidSignatureError,
+    KeyNotFoundError,
     ReplayError,
 )
 from app.schemas import Algorithms, DecryptedMessage, EncryptedMessage, b64decode, b64encode
@@ -187,7 +189,7 @@ class TestEncryptMessage:
     def test_builds_a_complete_message(self, message):
         assert isinstance(message, EncryptedMessage)
         assert (message.sender, message.recipient) == ("alice", "bob")
-        assert message.version == 1
+        assert message.version == 2   # v2: carries the sender's key copy
         assert message.algorithms == Algorithms()
 
     def test_field_sizes_match_the_algorithms(self, message):
@@ -274,6 +276,7 @@ TAMPERS = {
     "nonce": lambda m: {"nonce": flip_b64(m.nonce)},
     "tag": lambda m: {"tag": flip_b64(m.tag)},
     "encrypted_key": lambda m: {"encrypted_key": flip_b64(m.encrypted_key)},
+    "encrypted_key_sender": lambda m: {"encrypted_key_sender": flip_b64(m.encrypted_key_sender)},
 }
 
 
@@ -345,7 +348,7 @@ class TestDowngrade:
         assert_rejected_by(CryptoError, resign(message.model_copy(update={"algorithms": weaker}), alice[0]), bob, alice)
 
     def test_unknown_version_is_rejected(self, message, alice, bob):
-        assert_rejected_by(CryptoError, resign(message.model_copy(update={"version": 2}), alice[0]), bob, alice)
+        assert_rejected_by(CryptoError, resign(message.model_copy(update={"version": 3}), alice[0]), bob, alice)
 
 
 class TestVerifyBeforeDecrypt:
@@ -359,3 +362,152 @@ class TestVerifyBeforeDecrypt:
 
         forged = rehash(message.model_copy(update={"sender": "mallory"}))
         assert_rejected_by(InvalidSignatureError, forged, bob, alice)
+
+
+class TestVerifyMessage:
+    """verify_message() runs steps 0-3 with only the sender's PUBLIC key (used by the
+    message details panel, so the sender can check their own sent message)."""
+
+    def test_genuine_message_verifies_without_any_private_key(self, message, alice, guard):
+        assert verify_message(message, alice[1], guard) is None
+
+    def test_forgery_is_rejected(self, message, mallory, guard):
+        with pytest.raises(InvalidSignatureError):
+            verify_message(message, mallory[1], guard)
+
+    def test_decrypts_nothing(self, message, alice, guard, monkeypatch):
+        def must_not_be_called(*args, **kwargs):
+            raise AssertionError("verify_message must not decrypt")
+
+        monkeypatch.setattr(hybrid_crypto.rsa_module, "rsa_decrypt", must_not_be_called)
+        monkeypatch.setattr(hybrid_crypto.aes_module, "aes_decrypt", must_not_be_called)
+        verify_message(message, alice[1], guard)
+
+
+class TestFailedStepIsNamed:
+    """Each rejection carries the name of the pipeline step that raised it (exc.step),
+    without changing the error type or message."""
+
+    def test_steps_are_listed_in_pipeline_order(self):
+        assert RECEIVE_STEPS == ("protocol", "content_hash", "signature", "freshness", "session_key", "body")
+
+    @pytest.mark.parametrize(
+        ("make_attack", "expected_step"),
+        [
+            (lambda m, a, b, x: resign(m.model_copy(update={"version": 3}), a[0]), "protocol"),
+            (lambda m, a, b, x: m.model_copy(update={"sender": "mallory"}), "content_hash"),
+            (lambda m, a, b, x: rehash(m.model_copy(update={"sender": "mallory"})), "signature"),
+            (lambda m, a, b, x: resign(m.model_copy(update={"timestamp": int(time.time()) - 600}), a[0]), "freshness"),
+            (lambda m, a, b, x: resign(m.model_copy(update={
+                "encrypted_key": b64encode(rsa_module.rsa_encrypt(x[1], b"k" * 32))}), a[0]), "session_key"),
+            (lambda m, a, b, x: resign(m.model_copy(update={"tag": flip_b64(m.tag)}), a[0]), "body"),
+        ],
+        ids=["protocol", "content_hash", "signature", "freshness", "session_key", "body"],
+    )
+    def test_each_step_names_itself(self, make_attack, expected_step, message, alice, bob, mallory):
+        attacked = make_attack(message, alice, bob, mallory)
+        with pytest.raises(CryptoError) as caught:
+            receive(attacked, bob, alice)
+        assert caught.value.step == expected_step
+
+    def test_step_does_not_change_the_generic_message(self, message, alice, bob, mallory):
+        # Wrong session key (step 4) and bad tag (step 5) still look identical to the caller.
+        wrong_key = resign(message.model_copy(update={
+            "encrypted_key": b64encode(rsa_module.rsa_encrypt(mallory[1], b"k" * 32))}), alice[0])
+        bad_tag = resign(message.model_copy(update={"tag": flip_b64(message.tag)}), alice[0])
+        with pytest.raises(DecryptionError) as first:
+            receive(wrong_key, bob, alice)
+        with pytest.raises(DecryptionError) as second:
+            receive(bad_tag, bob, alice)
+        assert str(first.value) == str(second.value)
+
+
+# ===========================================================================
+# Encrypt to self (protocol v2) and old v1 messages
+# ===========================================================================
+
+
+def as_v1(msg: EncryptedMessage, sender_private_key_pem: bytes) -> EncryptedMessage:
+    """A genuine v1 message, as stored before encrypt-to-self: no sender copy, signed by the sender."""
+    return resign(msg.model_copy(update={"version": 1, "encrypted_key_sender": None}), sender_private_key_pem)
+
+
+class TestEncryptToSelf:
+    def test_both_copies_wrap_the_same_session_key(self, message, alice, bob):
+        for_bob = rsa_module.rsa_decrypt(bob[0], b64decode(message.encrypted_key))
+        for_alice = rsa_module.rsa_decrypt(alice[0], b64decode(message.encrypted_key_sender))
+        assert for_bob == for_alice and len(for_bob) == 32
+        assert message.encrypted_key != message.encrypted_key_sender   # two separate RSA-OAEP wraps
+
+    def test_sender_opens_her_own_message(self, message, alice, guard):
+        result = decrypt_message(message, alice[0], alice[1], guard, key_copy="sender")
+        assert result.plaintext == "Meet at 5pm"
+        assert result.key_copy == "sender"
+        assert result.sender_fingerprint == hashing_module.fingerprint(alice[1])
+
+    def test_recipient_result_says_recipient_copy(self, message, alice, bob):
+        assert receive(message, bob, alice).key_copy == "recipient"
+
+    def test_each_reader_needs_their_own_copy(self, message, alice, bob):
+        # Alice's key does not open Bob's copy, and Bob's key does not open Alice's.
+        with pytest.raises(DecryptionError) as alice_wrong:
+            decrypt_message(message, alice[0], alice[1], integrity_module.ReplayGuard())
+        with pytest.raises(DecryptionError) as bob_wrong:
+            decrypt_message(message, bob[0], alice[1], integrity_module.ReplayGuard(), key_copy="sender")
+        assert alice_wrong.value.step == bob_wrong.value.step == "session_key"
+
+    @pytest.mark.parametrize("key_copy", ["recipient", "sender"])
+    def test_third_party_opens_neither_copy(self, message, alice, mallory, key_copy):
+        with pytest.raises(DecryptionError):
+            decrypt_message(message, mallory[0], alice[1], integrity_module.ReplayGuard(), key_copy=key_copy)
+
+    @pytest.mark.parametrize("key_copy", ["recipient", "sender"])
+    def test_removed_sender_copy_is_rejected(self, message, alice, bob, key_copy):
+        # Rejected for both readers, and NOT mistaken for an old v1 message: even
+        # recomputing the hash and re-signing with Alice's own key does not help,
+        # because a v2 message without the sender copy is malformed (step 0).
+        private = alice[0] if key_copy == "sender" else bob[0]
+        stripped = message.model_copy(update={"encrypted_key_sender": None})
+        for attempt in (stripped, rehash(stripped), resign(stripped, alice[0])):
+            with pytest.raises(CryptoError) as caught:
+                decrypt_message(attempt, private, alice[1], integrity_module.ReplayGuard(), key_copy=key_copy)
+            assert caught.type is CryptoError and caught.value.step == "protocol"
+
+    def test_swapped_sender_copy_is_rejected(self, message, alice, bob, mallory):
+        # Replace the sender copy with one wrapped for Mallory and recompute the hash.
+        swapped = rehash(message.model_copy(update={
+            "encrypted_key_sender": b64encode(rsa_module.rsa_encrypt(mallory[1], b"k" * 32))}))
+        assert_rejected_by(InvalidSignatureError, swapped, bob, alice)
+
+    def test_sender_copy_is_in_the_signed_payload(self, message):
+        assert message.encrypted_key_sender.encode() in message.signing_payload()
+
+
+class TestVersion1Messages:
+    """Messages stored before encrypt-to-self (v1) must keep working."""
+
+    def test_v1_payload_is_byte_identical_to_the_old_format(self, message, alice):
+        old = as_v1(message, alice[0])
+        old_style = old.model_dump(exclude={"content_hash", "signature", "encrypted_key_sender"})
+        expected = json.dumps(old_style, sort_keys=True, separators=(",", ":")).encode()
+        assert old.signing_payload() == expected
+        assert b"encrypted_key_sender" not in old.signing_payload()
+
+    def test_v1_opens_for_the_recipient(self, message, alice, bob):
+        result = receive(as_v1(message, alice[0]), bob, alice)
+        assert result.plaintext == "Meet at 5pm" and result.key_copy == "recipient"
+
+    def test_v1_has_no_copy_for_the_sender(self, message, alice, guard):
+        with pytest.raises(KeyNotFoundError):
+            decrypt_message(as_v1(message, alice[0]), alice[0], alice[1], guard, key_copy="sender")
+        assert guard.seen_count() == 0   # nothing was verified or recorded
+
+    def test_v1_with_a_sender_copy_is_rejected(self, message, alice, bob):
+        mixed = resign(message.model_copy(update={"version": 1}), alice[0])
+        assert_rejected_by(CryptoError, mixed, bob, alice)
+
+    def test_survives_json_round_trip_without_the_field(self, message, alice, bob):
+        stored = as_v1(message, alice[0]).model_dump_json(exclude={"encrypted_key_sender"})
+        parsed = EncryptedMessage.model_validate_json(stored)
+        assert parsed.encrypted_key_sender is None
+        assert receive(parsed, bob, alice).plaintext == "Meet at 5pm"

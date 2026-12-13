@@ -27,3 +27,9 @@ frontend/build/
 .idea/
 .DS_Store
 Thumbs.db
+
+# The backend is Python only: no npm files (created by running npm install in backend/ by mistake)
+backend/package-lock.json
+backend/node_modules/
+
+inspect_db.py

@@ -1,0 +1,126 @@
+/* Message details panel (Mariam Tarek). Uses only the shared design tokens from index.css.
+   Every class starts with "mdp-" so nothing here can affect another page. */
+
+.mdp { display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
+
+/* Drawer: a third column on the right of the chat card. */
+.mdp-drawer {
+  width: 400px; flex-shrink: 0; border-left: 1px solid var(--border);
+  overflow-y: auto; animation: mdp-slide-in 0.15s ease-out;
+}
+@keyframes mdp-slide-in { from { transform: translateX(16px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* Narrower screens: the drawer floats over the conversation instead. */
+@media (max-width: 1180px) {
+  .mdp-drawer {
+    position: fixed; top: 60px; right: 0; bottom: 0; z-index: 20;
+    width: min(420px, 100vw); box-shadow: -8px 0 32px rgb(16 24 40 / 14%);
+  }
+}
+
+.mdp-header {
+  position: sticky; top: 0; z-index: 1;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 16px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.mdp-page .mdp-header { position: static; padding: 0 0 16px; }
+.mdp-title { display: flex; align-items: center; gap: 8px; font-size: 1.05rem; }
+.mdp-title svg { color: var(--accent-ink); }
+.mdp-subtitle { margin: 2px 0 0; }
+.mdp-close { padding: 6px; font-size: 1rem; }
+
+.mdp-loading { display: grid; place-items: center; padding: 32px; }
+.mdp > .alert { margin: 12px 20px; }
+.mdp-page > .alert { margin: 0 0 12px; }
+
+.mdp-body { display: flex; flex-direction: column; }
+.mdp-section { padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.mdp-section:last-child { border-bottom: 0; }
+.mdp-page .mdp-section { padding: 16px 0; }
+.mdp-heading {
+  font-size: 0.75rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 10px;
+}
+.mdp-subheading { margin: 14px 0 2px; font-size: 0.9rem; }
+.mdp-hint { margin: -4px 0 10px; }
+.mdp-note { margin: 12px 0 0; padding: 10px 12px; background: var(--surface-2); border-radius: var(--radius-small); }
+
+/* Overall result */
+.mdp-outcome {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  margin: 16px 20px 0; padding: 12px 14px; border-radius: var(--radius-small);
+}
+.mdp-page .mdp-outcome { margin: 0 0 4px; }
+.mdp-outcome.ok { background: var(--accent-soft); color: var(--accent-ink); }
+.mdp-outcome.info { background: var(--info-soft); color: var(--info-ink); }
+.mdp-outcome.fail { background: var(--danger-soft); color: var(--danger); }
+
+/* Verification checklist */
+.mdp-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.mdp-step {
+  display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-small);
+}
+.mdp-step-icon {
+  display: grid; place-items: center; width: 24px; height: 24px; flex-shrink: 0;
+  border-radius: 50%; font-size: 0.8rem; font-weight: 700;
+  background: var(--surface-2); color: var(--muted);
+}
+.mdp-step-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.mdp-step-label { font-weight: 600; font-size: 0.92rem; }
+.mdp-step-algorithm { font-size: 0.78rem; color: var(--muted); overflow-wrap: anywhere; }
+.mdp-step-detail { font-size: 0.8rem; }
+.mdp-step-status { font-size: 0.78rem; font-weight: 600; white-space: nowrap; color: var(--muted); }
+
+.mdp-step.passed .mdp-step-icon { background: var(--accent-soft); color: var(--accent-ink); }
+.mdp-step.passed .mdp-step-status { color: var(--accent-ink); }
+.mdp-step.failed { border-color: #f5b5b5; background: var(--danger-soft); }
+.mdp-step.failed .mdp-step-icon { background: var(--danger); color: #fff; }
+.mdp-step.failed .mdp-step-status, .mdp-step.failed .mdp-step-detail { color: var(--danger); }
+.mdp-step.not_run, .mdp-step.recipient_only { background: var(--surface-2); }
+.mdp-step.not_run .mdp-step-label, .mdp-step.recipient_only .mdp-step-label { color: var(--muted); }
+.mdp-step.not_run .mdp-step-detail, .mdp-step.recipient_only .mdp-step-detail { color: var(--muted); }
+
+/* Facts (from / to / times / algorithms) */
+.mdp-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: 0.9rem; }
+.mdp-facts dt { color: var(--muted); }
+.mdp-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.mdp-fact-row { display: contents; }
+
+/* Envelope fields */
+.mdp-fields { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.mdp-field { display: flex; flex-direction: column; gap: 4px; }
+.mdp-field-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.mdp-field-label { font-weight: 600; font-size: 0.9rem; }
+.mdp-field-label .badge { margin-left: 8px; font-weight: 500; vertical-align: middle; }
+.mdp-field-missing {
+  margin: 0; padding: 6px 10px; background: var(--surface-2);
+  border-radius: var(--radius-small); font-style: italic;
+}
+.mdp-field-value {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 6px 6px 10px; background: var(--surface-2); border-radius: var(--radius-small);
+}
+.mdp-field-value code { font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mdp-field-hint { font-size: 0.78rem; color: var(--muted); }
+.mdp-copy { flex-shrink: 0; }
+
+/* Raw envelope */
+.mdp-raw { margin-top: 12px; }
+.mdp-raw p { margin: 0 0 8px; }
+.mdp-raw-box { position: relative; }
+.mdp-raw-box .mdp-copy { position: absolute; top: 6px; right: 6px; background: var(--surface); }
+.mdp-raw-box pre {
+  margin: 0; padding: 12px; max-height: 320px; overflow: auto;
+  background: var(--navy); color: #e7edf5; border-radius: var(--radius-small);
+  font-size: 0.75rem; line-height: 1.45;
+}
+.mdp-raw-box pre code { font-size: inherit; white-space: pre-wrap; word-break: break-all; }
+
+/* Chat integration: highlight the message whose details are open. */
+.chat-bubble.mdp-selected { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chat-bubble.mdp-clickable { cursor: pointer; }
+.mdp-details-button {
+  padding: 0; border: 0; background: none; font: inherit; color: inherit;
+  text-decoration: underline; cursor: pointer;
+}

@@ -149,27 +149,65 @@ sequenceDiagram
     A->>C: POST /messages/send {recipient: bob, plaintext}
     C->>C: get Alice's unlocked private key, Bob's public key
     C->>H: encrypt_message()
-    Note over H: 1. random AES-256 session key<br/>2. AES-GCM encrypt plaintext → nonce, ciphertext, tag<br/>3. RSA-OAEP encrypt session key with Bob's public key<br/>4. build EncryptedMessage<br/>5. content_hash = SHA-256(signing_payload)<br/>6. signature = RSA-PSS(Alice's private key)
+    Note over H: 1. random AES-256 session key<br/>2. AES-GCM encrypt plaintext → nonce, ciphertext, tag<br/>3. RSA-OAEP encrypt session key with Bob's public key → encrypted_key<br/>   and with Alice's public key → encrypted_key_sender<br/>4. build EncryptedMessage (version 2)<br/>5. content_hash = SHA-256(signing_payload)<br/>6. signature = RSA-PSS(Alice's private key)
     H-->>C: EncryptedMessage
-    C->>DB: store (encrypted only)
-    C->>WS: push to Bob
+    C->>DB: store (encrypted only) + sender_key_id, recipient_key_id
+    C->>WS: push to Bob and to Alice's other tabs
     WS-->>B: EncryptedMessage
 ```
+
+**Encrypt to self.** The body is encrypted once, but the session key is wrapped twice: once
+for the recipient and once for the sender, so both can open the message later (for example
+after a page reload). Nobody else holds either private key. Alice's public key is derived
+from the private key she signs with (`rsa_module.public_key_from_private`), so the key copy
+always matches the `sender_key_id` stored with the message, even after a key rotation.
+
+**Envelope fields** (`EncryptedMessage`, protocol version 2):
+
+| Field | Content | Encoding |
+|---|---|---|
+| `version` | Protocol version: 2 (1 is still accepted) | integer |
+| `message_id`, `sender`, `recipient`, `timestamp` | Header: who, to whom, when (Unix seconds), unique ID | text / integer |
+| `algorithms` | Names of the algorithms used (checked at step 0) | object |
+| `ciphertext`, `nonce`, `tag` | The body, AES-256-GCM encrypted with the session key | base64 |
+| `encrypted_key` | Session key, RSA-OAEP under the **recipient's** public key | base64 |
+| `encrypted_key_sender` | Session key, RSA-OAEP under the **sender's** public key; absent (null) in version 1 | base64 |
+| `content_hash` | SHA-256 of the signing payload: every field above | hex |
+| `signature` | RSA-PSS by the sender over the same signing payload | base64 |
+
+`encrypted_key_sender` is part of the signing payload, so swapping, altering or removing it is
+detected (content hash, signature, or step 0 for a version-2 message without it). In version 1
+the field is left out of the payload entirely, so old messages verify exactly as before.
+
+**Known limitation: AES-GCM is not key-committing** ("invisible salamanders"). Someone who
+creates a message could, in principle, wrap a *different* session key in each copy and craft
+one ciphertext that decrypts to two different texts under the two keys, so the sender and the
+recipient would read different messages. This cannot happen here: the server builds every
+message itself from one plaintext and one session key, and the signature covers both copies.
+A client-side (end-to-end) design would need a key-committing scheme, e.g. a hash of the
+session key inside the signed payload.
 
 ### 4.3 Receiving a message
 
 ```mermaid
 sequenceDiagram
-    actor B as Bob
+    actor B as Bob (or Alice)
     participant C as communication
     participant H as hybrid_crypto
 
     B->>C: GET /messages/{id}
-    C->>H: decrypt_message(Bob's private key, Alice's public key)
-    Note over H: 1. recompute content_hash → IntegrityError<br/>2. verify RSA-PSS signature → InvalidSignatureError<br/>3. ReplayGuard → ReplayError / ExpiredMessageError<br/>4. RSA-OAEP decrypt session key → DecryptionError<br/>5. AES-GCM decrypt + check tag → DecryptionError
+    C->>H: decrypt_message(reader's private key, Alice's public key, key_copy)
+    Note over H: 0. version + algorithms supported, sender copy present iff version 2 → CryptoError<br/>1. recompute content_hash → IntegrityError<br/>2. verify RSA-PSS signature → InvalidSignatureError<br/>3. ReplayGuard → ReplayError / ExpiredMessageError<br/>4. RSA-OAEP decrypt the reader's key copy → DecryptionError<br/>5. AES-GCM decrypt + check tag → DecryptionError
     H-->>C: DecryptedMessage (all checks passed)
     C-->>B: {encrypted, decrypted, error: null}
 ```
+
+**Who opens which copy.** The recipient opens `encrypted_key` with the key the message was
+sent to; the sender opens `encrypted_key_sender` with the key that signed it. Anyone else gets
+404. Stored messages are re-opened on every view, so freshness is judged against the time the
+server stored the message (`created_at`), not the current time: an old message still opens for
+both sides. A version-1 message has no sender copy: the recipient opens it, and the sender sees
+it locked ("Sent before sender copies were added").
 
 **Verify before decrypt:** the cheap checks (hash, signature, replay) run first, so a forged
 or replayed message is rejected before any private-key decryption happens.
@@ -220,6 +258,7 @@ is good at: AES encrypts the data, RSA delivers the AES key.
 |---|---|---|---|
 | Eavesdropping | Attacker sniffs network traffic | TLS + AES-GCM content encryption | Not readable |
 | Tampering | Attacker modifies ciphertext or header | SHA-256 hash, RSA-PSS signature, GCM tag | `IntegrityError`, `InvalidSignatureError`, `DecryptionError` |
+| Key copy swap | Attacker alters, swaps or removes `encrypted_key_sender` | Both key copies are hashed and signed; version 2 requires the sender copy | `IntegrityError`, `InvalidSignatureError`, `CryptoError` |
 | Impersonation | Attacker sends a message "from" Alice | RSA-PSS signature with Alice's private key | `InvalidSignatureError` |
 | Replay | Attacker re-sends a captured valid message | Unique `message_id` + timestamp window | `ReplayError`, `ExpiredMessageError` |
 | Key substitution | Attacker swaps in their own public key | Fingerprint comparison between users | User sees a different fingerprint |

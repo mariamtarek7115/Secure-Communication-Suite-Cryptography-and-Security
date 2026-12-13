@@ -30,10 +30,17 @@ class SecureSuiteError(Exception):
 # ---------------------------------------------------------------------------
 
 class CryptoError(SecureSuiteError):
-    """Base class for all cryptographic failures."""
+    """Base class for all cryptographic failures.
+
+    `step` names the receive-pipeline step that raised the error (see
+    hybrid_crypto.RECEIVE_STEPS), or None if it was raised outside the pipeline.
+    It is set by hybrid_crypto and never changes the type or the message, so it
+    adds no information an attacker could use.
+    """
 
     http_status = 400
     default_message = "Cryptographic operation failed."
+    step: str | None = None
 
 
 class DecryptionError(CryptoError):
@@ -86,6 +93,26 @@ class AuthenticationError(SecureSuiteError):
 
     http_status = 401
     default_message = "Invalid credentials."
+
+
+class CurrentPasswordError(SecureSuiteError):
+    """The current password confirming a sensitive action (e.g. key rotation) was
+    wrong, or the account is locked out after too many failed attempts.
+
+    403, NOT 401: the login token is still valid, so the frontend must not log
+    the user out. 401 is reserved for a missing, invalid or expired token.
+    """
+
+    http_status = 403
+    default_message = "Wrong password."
+
+
+class KeyRotationError(SecureSuiteError):
+    """Key rotation failed for a reason that is not the user's fault (e.g. a stored
+    private key that cannot be decrypted with the verified password)."""
+
+    http_status = 500
+    default_message = "Key rotation failed. Please try again later."
 
 
 class UserExistsError(SecureSuiteError):

@@ -4,7 +4,8 @@ Owner: Mariam Tarek. Contract: docs/interface_contract.md, section 4.2.
 
 Role in the suite:
 - RSA-OAEP encrypts the per-message AES session key with the recipient's public key,
-  so only the recipient's private key can recover it (key transport).
+  and a second copy with the sender's (encrypt to self), so only those two private
+  keys can recover it (key transport).
 - RSA-PSS signs each message with the sender's private key, so anyone holding the
   sender's public key can confirm who sent it and that it was not modified.
 
@@ -80,6 +81,16 @@ def generate_rsa_keypair(bits: int = MIN_KEY_BITS) -> tuple[bytes, bytes]:
     private_key_pem = key.export_key(format="PEM", pkcs=8)
     public_key_pem = key.public_key().export_key(format="PEM")
     return private_key_pem, public_key_pem
+
+
+def public_key_from_private(private_key_pem: bytes) -> bytes:
+    """Return the public key PEM that belongs to a private key.
+
+    Same format as generate_rsa_keypair()'s public key. Used by hybrid_crypto to
+    wrap the sender's own copy of the session key with exactly the key pair
+    that signs the message. Raises ValueError if the private key is invalid.
+    """
+    return _load_private_key(private_key_pem).public_key().export_key(format="PEM")
 
 
 # ---------------------------------------------------------------------------

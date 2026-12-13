@@ -16,11 +16,16 @@ import binascii
 import json
 import time
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Version of this message format. Bump it if the fields change.
-PROTOCOL_VERSION = 1
+#   v1: session key wrapped for the recipient only (encrypted_key)
+#   v2: + a second copy wrapped for the sender (encrypted_key_sender), so the
+#       sender can read her own sent messages ("encrypt to self")
+PROTOCOL_VERSION = 2
+SUPPORTED_VERSIONS = (1, 2)   # v1 messages stored before the upgrade still open
 
 
 # --------------------------------------------------------------------------
@@ -66,9 +71,10 @@ class Algorithms(BaseModel):
 class EncryptedMessage(BaseModel):
     """A secure message as it is sent, stored and displayed.
 
-    Produced by `hybrid_crypto.encrypt_message()` on the sender's side and
-    consumed by `hybrid_crypto.decrypt_message()` on the receiver's side.
-    The server only stores and forwards it: it can never read the content.
+    Produced by `hybrid_crypto.encrypt_message()` and opened by
+    `hybrid_crypto.decrypt_message()` for the recipient (with `encrypted_key`)
+    or the sender (with `encrypted_key_sender`).
+    This is all the database stores: ciphertext and public data only.
     """
 
     # --- header (who, when, how) ---
@@ -81,6 +87,9 @@ class EncryptedMessage(BaseModel):
 
     # --- encrypted content (all base64) ---
     encrypted_key: str   # AES session key, encrypted with recipient's RSA public key
+    # The same session key, encrypted with the SENDER's RSA public key (v2+).
+    # None only in v1 messages; hybrid_crypto rejects a v2 message without it.
+    encrypted_key_sender: str | None = None
     nonce: str           # AES-GCM nonce (12 bytes), unique per message
     ciphertext: str      # message body encrypted with AES-GCM
     tag: str             # AES-GCM authentication tag (16 bytes)
@@ -89,10 +98,11 @@ class EncryptedMessage(BaseModel):
     content_hash: str    # SHA-256 (hex) of signing_payload()
     signature: str       # RSA-PSS signature (base64) by the sender's private key
 
-    @field_validator("encrypted_key", "nonce", "ciphertext", "tag", "signature")
+    @field_validator("encrypted_key", "encrypted_key_sender", "nonce", "ciphertext", "tag", "signature")
     @classmethod
-    def _must_be_base64(cls, value: str) -> str:
-        b64decode(value)  # raises ValueError -> Pydantic validation error
+    def _must_be_base64(cls, value: str | None) -> str | None:
+        if value is not None:
+            b64decode(value)  # raises ValueError -> Pydantic validation error
         return value
 
     def signing_payload(self) -> bytes:
@@ -104,8 +114,16 @@ class EncryptedMessage(BaseModel):
 
         Uses a canonical JSON encoding (sorted keys, no spaces) so the sender
         and receiver always produce byte-for-byte identical input.
+
+        `encrypted_key_sender` is included when present (v2), so it cannot be
+        swapped or altered unnoticed. When absent (v1) it is left out entirely,
+        so v1 messages stored before the upgrade hash exactly as they did then.
+        Removing it from a v2 message is caught by hybrid_crypto (step 0) and
+        would change the hash anyway.
         """
         fields = self.model_dump(exclude={"content_hash", "signature"})
+        if fields["encrypted_key_sender"] is None:
+            del fields["encrypted_key_sender"]
         return json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -130,3 +148,6 @@ class DecryptedMessage(BaseModel):
     content_hash: str
     signature_valid: bool = True
     sender_fingerprint: str   # SHA-256 fingerprint of the sender's public key
+    # Which wrapped copy of the session key was opened: the recipient's
+    # (encrypted_key) or the sender's own (encrypted_key_sender).
+    key_copy: Literal["recipient", "sender"] = "recipient"
