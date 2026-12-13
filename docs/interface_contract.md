@@ -284,16 +284,18 @@ security_log.record_crypto_failure(exc, *, username=None, message_id=None) -> Se
     """Picks the event type from the CryptoError subclass."""
 security_log.recent(limit=20, username=None) -> list[SecurityEvent]   # newest first
 security_log.counts() -> dict[str, int]
+security_log.count(event_type) -> None
+    """Adds to the total WITHOUT storing an event: for events that must name nobody."""
 ```
 
 **Who records what:**
 
 | Owner | Where | Events |
 |---|---|---|
-| Nada | `communication.open_message()` | `MESSAGE_VERIFIED` on success; `record_crypto_failure(exc)` on any `CryptoError` (then re-raise) |
-| Habiba | `authenticate_user()` | `LOGIN_SUCCESS`, `LOGIN_FAILED` (with the username tried) |
+| Nada | `communication.open_message()` | `MESSAGE_VERIFIED` on success; `record_crypto_failure(exc)` on any `CryptoError` (then re-raise). Once per message, viewer and outcome per server run |
+| Habiba | `authenticate_user()` | `LOGIN_FAILED` for every failure: an event for an existing user ("Wrong password", "Attempt during lockout"); for an unknown username only `count()`, so the name is stored nowhere. `LOGIN_SUCCESS` is not recorded yet |
 | Jana | `rotate_keys()` | `KEY_ROTATED` |
-| Lujy | `dashboard_routes` | `TAMPER_DEMO` |
+| Lujy | `dashboard_routes` | `TAMPER_DEMO` only. Demo runs never record rejection events: they go to a separate demo tally |
 
 **Never** put keys, passwords, tokens or plaintext in an event. `detail` is a short
 fixed text written by the developer. The log is in memory (newest 500 events).
@@ -491,7 +493,7 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 | GET | `/api/messages/contacts` | none | `list[{username, fingerprint, online, last_message_at}]` (every other user with an active key) | yes |
 | GET | `/api/messages/conversation/{username}` | none | `list[{encrypted, decrypted, error}]` exchanged with that user, oldest first | yes |
 | GET | `/api/messages/{message_id}` | none | `{encrypted: EncryptedMessage, decrypted: DecryptedMessage \| null, error: str \| null}` | yes |
-| GET | `/api/dashboard/stats` | none | `{database: {users, active_keys, messages}, events: {type: count}, messages_verified, messages_rejected, recent_events: list[SecurityEvent]}` (only the caller's events) | yes |
+| GET | `/api/dashboard/stats` | none | `{database: {users, active_keys, messages}, events: {type: count}, messages_verified, messages_rejected, demo: {runs, rejected, accepted, unexpected, by_check}, recent_events: list[SecurityEvent]}` (`events` and `messages_*` are real traffic only; `demo` is the tampering demo; all in memory since the server started; only the caller's events) | yes |
 | GET | `/api/dashboard/attacks` | none | `list[{attack, title, description, expected_error, expected_check}]` | yes |
 | POST | `/api/dashboard/tamper-demo` | `{attack}` | `{attack, title, description, tampered_field, original_value, tampered_value, accepted, error, detected_by, expected_error, behaved_as_expected, decrypted_plaintext}` | yes |
 | GET | `/api/messages/{message_id}/details` | none | `MessageDetails`: envelope, fingerprints, per-step verification results, raw stored JSON | yes |
