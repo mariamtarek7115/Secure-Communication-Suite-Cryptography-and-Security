@@ -23,6 +23,8 @@ Rules:
 - NEVER put secrets in an event: no keys, passwords, tokens or plaintext.
   `detail` is a short, fixed description written by the developer, never user data.
 - The log is kept in memory (newest MAX_EVENTS events); restarting the server clears it.
+- An event that must not name anyone (e.g. a login attempt for an unknown username)
+  uses `security_log.count(event_type)`: it is counted, but no event is stored.
 """
 
 import itertools
@@ -123,6 +125,15 @@ class SecurityLog:
             self._events.append(event)
             self._counts[event.event_type] += 1
         return event
+
+    def count(self, event_type: EventType) -> None:
+        """Add one to the total for event_type WITHOUT storing an event.
+
+        For anonymous events, e.g. a failed login for a username that does not
+        exist: the dashboard total goes up, but no username is kept anywhere.
+        """
+        with self._lock:
+            self._counts[EventType(event_type)] += 1
 
     def record_crypto_failure(
         self,
