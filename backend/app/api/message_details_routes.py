@@ -45,6 +45,7 @@ class Verification(BaseModel):
 class Envelope(BaseModel):
     ciphertext: str
     encrypted_key: str
+    encrypted_key_sender: str | None     # None for version-1 messages
     nonce: str
     tag: str
     content_hash: str
@@ -58,11 +59,12 @@ class MessageDetails(BaseModel):
     timestamp: int                       # signed by the sender
     received_at: int                     # when the server stored it
     viewer_role: Literal["sender", "recipient"]
+    key_copy: Literal["sender", "recipient"] | None   # None: sender of a version-1 message
     algorithms: Algorithms
     sender_fingerprint: str | None
     recipient_fingerprint: str | None
     envelope: Envelope
-    sizes: dict[str, int]                # decoded size in bytes of each envelope field
+    sizes: dict[str, int]                # decoded size in bytes of each envelope field present
     verification: Verification
     raw_envelope: dict                   # the stored EncryptedMessage JSON
 
