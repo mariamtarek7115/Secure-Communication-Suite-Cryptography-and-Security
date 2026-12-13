@@ -68,7 +68,9 @@ SecureSuiteError                 base class for everything below
 │   └── ReplayError              message_id already seen
 │       └── ExpiredMessageError  timestamp outside the allowed window
 ├── KeyNotFoundError             no key stored for this user / key is locked
-├── AuthenticationError          wrong username or password, bad / expired token
+├── AuthenticationError          wrong username or password at login, bad / expired token (401)
+├── CurrentPasswordError         wrong current password / locked out, while logged in (403)
+├── KeyRotationError             rotation failed for a reason that is not the user's fault (500)
 ├── UserExistsError              username already registered
 └── WeakPasswordError            password fails the policy
 ```
@@ -294,6 +296,7 @@ security_log.count(event_type) -> None
 |---|---|---|
 | Nada | `communication.open_message()` | `MESSAGE_VERIFIED` on success; `record_crypto_failure(exc)` on any `CryptoError` (then re-raise). Once per message, viewer and outcome per server run |
 | Habiba | `authenticate_user()` | `LOGIN_FAILED` for every failure: an event for an existing user ("Wrong password", "Attempt during lockout"); for an unknown username only `count()`, so the name is stored nowhere. `LOGIN_SUCCESS` is not recorded yet |
+| Habiba | `verify_current_password()` | `LOGIN_FAILED` "Wrong password (key rotation)" / "Attempt during lockout (key rotation)" |
 | Jana | `rotate_keys()` | `KEY_ROTATED` |
 | Lujy | `dashboard_routes` | `TAMPER_DEMO` only. Demo runs never record rejection events: they go to a separate demo tally |
 
@@ -376,6 +379,11 @@ def register_user(db: Session, username: str, password: str) -> User
 
 def authenticate_user(db: Session, username: str, password: str) -> User
     """Raises AuthenticationError (same error for unknown user and wrong password)."""
+
+def verify_current_password(db: Session, username: str, password: str, *, action: str) -> None
+    """For a LOGGED-IN user confirming a sensitive action (key rotation). Same lockout
+    and "Failed logins" counting as login; event "Wrong password (<action>)".
+    Raises CurrentPasswordError (403, never 401, so the user stays logged in)."""
 
 def create_access_token(username: str) -> str
     """Token = base64(username + expiry) + "." + base64(HMAC tag).
@@ -487,7 +495,7 @@ All routes are under `/api`, served over **HTTPS** only. Protected routes need
 | POST | `/api/auth/logout` | none | `{ok}` (revokes the token, locks the private key) | yes |
 | GET | `/api/auth/me` | none | `{username, fingerprint}` | yes |
 | GET | `/api/keys/{username}` | none | `{username, public_key_pem, fingerprint}` | yes |
-| POST | `/api/keys/rotate` | `{password}` | `{public_key_pem, fingerprint}` | yes |
+| POST | `/api/keys/rotate` | `{password}` | `{public_key_pem, fingerprint}`; 403 wrong current password or locked out; 500 stored key unreadable | yes |
 | POST | `/api/messages/send` | `{recipient, plaintext}` | `EncryptedMessage` | yes |
 | GET | `/api/messages/inbox` | none | `list[EncryptedMessage]` | yes |
 | GET | `/api/messages/contacts` | none | `list[{username, fingerprint, online, last_message_at}]` (every other user with an active key) | yes |
@@ -519,8 +527,10 @@ or revoked token (re-checked every 15 s while open) and 4403 for a foreign `Orig
 
 | Exception | Status |
 |---|---|
-| `AuthenticationError` | 401 |
+| `AuthenticationError` | 401 (only for login failures and a missing / invalid / expired token: the frontend logs out on 401) |
+| `CurrentPasswordError` | 403 (wrong current password while logged in: the user stays logged in) |
 | `KeyNotFoundError` | 404 |
+| `KeyRotationError` | 500 (generic message; logged server-side without secrets; not a failed login) |
 | `UserExistsError` | 409 |
 | `WeakPasswordError` | 422 |
 | `CryptoError` (all subclasses) | 400 |
