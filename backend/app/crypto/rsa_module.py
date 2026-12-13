@@ -82,6 +82,16 @@ def generate_rsa_keypair(bits: int = MIN_KEY_BITS) -> tuple[bytes, bytes]:
     return private_key_pem, public_key_pem
 
 
+def public_key_from_private(private_key_pem: bytes) -> bytes:
+    """Return the public key PEM that belongs to a private key.
+
+    Same format as generate_rsa_keypair()'s public key. Used by hybrid_crypto to
+    wrap the sender's own copy of the session key with exactly the key pair
+    that signs the message. Raises ValueError if the private key is invalid.
+    """
+    return _load_private_key(private_key_pem).public_key().export_key(format="PEM")
+
+
 # ---------------------------------------------------------------------------
 # RSA-OAEP: encryption (used for the AES session key)
 # ---------------------------------------------------------------------------

@@ -14,6 +14,11 @@ Why hybrid? RSA can only encrypt ~190 bytes and is slow; AES is fast but needs
 a shared key. So each message gets a fresh random AES key that encrypts the
 data, and RSA delivers that key to the recipient.
 
+Encrypt to self (protocol v2): the same session key is also wrapped with the
+SENDER's public key (encrypted_key_sender), so the sender can read her own sent
+messages later. The body is still encrypted only once. Both wrapped copies are
+covered by the content hash and the signature.
+
 The other modules are imported as modules (aes_module.aes_encrypt) rather than
 as names (from aes_module import aes_encrypt). This file therefore loads even
 before teammates' modules are finished, and tests can swap in stand-ins.
@@ -23,12 +28,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from app.crypto import aes_module, hashing_module, integrity_module, rsa_module
-from app.exceptions import CryptoError, DecryptionError, InvalidSignatureError
+from app.exceptions import CryptoError, DecryptionError, InvalidSignatureError, KeyNotFoundError
 from app.schemas import (
-    PROTOCOL_VERSION,
+    SUPPORTED_VERSIONS,
     Algorithms,
     DecryptedMessage,
     EncryptedMessage,
@@ -41,6 +46,11 @@ if TYPE_CHECKING:  # only for type hints; avoids needing ReplayGuard at import t
 
 # The only algorithm suite this version accepts (see Algorithms in schemas.py).
 SUPPORTED_ALGORITHMS = Algorithms()
+
+# First protocol version whose messages carry the sender's copy of the session key.
+SENDER_COPY_VERSION = 2
+
+KeyCopy = Literal["recipient", "sender"]
 
 # Receive-pipeline steps, in the order they run. A CryptoError raised by a step
 # carries its name in `exc.step` (used by the message details panel).
@@ -81,8 +91,9 @@ def encrypt_message(
     Steps (contract 4.5, send pipeline):
       1. Generate a fresh random AES-256 session key (never reused).
       2. AES-GCM encrypt the plaintext -> nonce, ciphertext, tag.
-      3. RSA-OAEP encrypt the session key with the recipient's public key.
-      4. Build the message header and encrypted content.
+      3. RSA-OAEP encrypt the session key with the recipient's public key, and
+         again with the sender's own public key (encrypt to self).
+      4. Build the message header and encrypted content (protocol v2).
       5. content_hash = SHA-256 of the signing payload.
       6. signature = RSA-PSS of the signing payload with the sender's private key.
 
@@ -93,8 +104,12 @@ def encrypt_message(
     session_key = aes_module.generate_aes_key()
     nonce, ciphertext, tag = aes_module.aes_encrypt(session_key, plaintext.encode("utf-8"))
 
-    # 3. Only the recipient's private key can recover the session key.
+    # 3. Wrap the session key twice: for the recipient, and for the sender herself.
+    #    The sender's public key is derived from the private key that signs the
+    #    message, so both always belong to the same key pair.
     encrypted_key = rsa_module.rsa_encrypt(recipient_public_key_pem, session_key)
+    sender_public_key_pem = rsa_module.public_key_from_private(sender_private_key_pem)
+    encrypted_key_sender = rsa_module.rsa_encrypt(sender_public_key_pem, session_key)
 
     # 4. Header + encrypted content. message_id and timestamp are filled in by
     #    the schema. content_hash and signature are placeholders until steps 5-6:
@@ -103,6 +118,7 @@ def encrypt_message(
         sender=sender,
         recipient=recipient,
         encrypted_key=b64encode(encrypted_key),
+        encrypted_key_sender=b64encode(encrypted_key_sender),
         nonce=b64encode(nonce),
         ciphertext=b64encode(ciphertext),
         tag=b64encode(tag),
@@ -124,6 +140,11 @@ def encrypt_message(
 # Receive
 # ---------------------------------------------------------------------------
 
+def has_sender_copy(message: EncryptedMessage) -> bool:
+    """True if the message carries the sender's own copy of the session key (v2+)."""
+    return message.encrypted_key_sender is not None
+
+
 def verify_message(
     message: EncryptedMessage,
     sender_public_key_pem: bytes,
@@ -138,9 +159,13 @@ def verify_message(
     """
     # 0. Reject anything we did not agree on. Prevents a "downgrade" to weaker
     #    algorithms if more options are ever added.
+    #    v1 messages (stored before encrypt-to-self) are still accepted; the
+    #    sender copy must be present from v2 on, and absent in v1.
     with _step("protocol"):
-        if message.version != PROTOCOL_VERSION or message.algorithms != SUPPORTED_ALGORITHMS:
+        if message.version not in SUPPORTED_VERSIONS or message.algorithms != SUPPORTED_ALGORITHMS:
             raise CryptoError("Unsupported protocol version or algorithms.")
+        if has_sender_copy(message) != (message.version >= SENDER_COPY_VERSION):
+            raise CryptoError("Sender key copy missing or not allowed for this protocol version.")
 
     payload = message.signing_payload()
 
@@ -162,11 +187,20 @@ def verify_message(
 
 def decrypt_message(
     message: EncryptedMessage,
-    recipient_private_key_pem: bytes,
+    private_key_pem: bytes,
     sender_public_key_pem: bytes,
     replay_guard: ReplayGuard,
+    *,
+    key_copy: KeyCopy = "recipient",
 ) -> DecryptedMessage:
-    """Verify and decrypt a received message.
+    """Verify and decrypt a message, as its recipient or as its sender.
+
+    key_copy="recipient": private_key_pem is the recipient's; opens encrypted_key.
+    key_copy="sender":    private_key_pem is the sender's; opens encrypted_key_sender.
+    Raises KeyNotFoundError for key_copy="sender" on a v1 message, which never
+    had a sender copy (nothing is verified or decrypted in that case). A v2
+    message whose sender copy was removed is NOT treated like that: it fails
+    step 0 with CryptoError, like any other malformed message.
 
     Every check runs BEFORE any decryption, cheapest first (contract 4.5):
       0. Protocol version and algorithms are the ones we support  -> CryptoError
@@ -176,17 +210,25 @@ def decrypt_message(
       4. RSA-OAEP decrypt the session key                          -> DecryptionError
       5. AES-GCM decrypt the body and verify its tag               -> DecryptionError
 
-    Steps 0-3 are verify_message(). Returns a DecryptedMessage only if every
-    step passed; otherwise the first failing step raises (with exc.step set)
-    and nothing is decrypted.
+    Steps 0-3 are verify_message() and are the same for both readers: the
+    signature always proves the SENDER wrote it. Returns a DecryptedMessage only
+    if every step passed; otherwise the first failing step raises (with
+    exc.step set) and nothing is decrypted.
     """
+    if key_copy == "sender":
+        if message.version < SENDER_COPY_VERSION:
+            raise KeyNotFoundError("This message was sent before sender copies were added.")
+        wrapped_key = message.encrypted_key_sender   # None only if removed: step 0 rejects it
+    elif key_copy == "recipient":
+        wrapped_key = message.encrypted_key
+    else:
+        raise ValueError("key_copy must be 'recipient' or 'sender'")
+
     verify_message(message, sender_public_key_pem, replay_guard)
 
-    # 4. Recover the one-time AES key (only our private key can).
+    # 4. Recover the one-time AES key from our own wrapped copy (only our private key can).
     with _step("session_key"):
-        session_key = rsa_module.rsa_decrypt(
-            recipient_private_key_pem, b64decode(message.encrypted_key)
-        )
+        session_key = rsa_module.rsa_decrypt(private_key_pem, b64decode(wrapped_key))
 
     # 5. Decrypt the body; AES-GCM also verifies its tag.
     with _step("body"):
@@ -211,4 +253,5 @@ def decrypt_message(
         content_hash=message.content_hash,
         signature_valid=True,
         sender_fingerprint=hashing_module.fingerprint(sender_public_key_pem),
+        key_copy=key_copy,
     )
