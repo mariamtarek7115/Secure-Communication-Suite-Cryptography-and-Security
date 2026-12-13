@@ -4,7 +4,8 @@ Owner: Mariam Tarek. Contract: docs/interface_contract.md, section 4.2.
 
 Role in the suite:
 - RSA-OAEP encrypts the per-message AES session key with the recipient's public key,
-  so only the recipient's private key can recover it (key transport).
+  and a second copy with the sender's (encrypt to self), so only those two private
+  keys can recover it (key transport).
 - RSA-PSS signs each message with the sender's private key, so anyone holding the
   sender's public key can confirm who sent it and that it was not modified.
 
