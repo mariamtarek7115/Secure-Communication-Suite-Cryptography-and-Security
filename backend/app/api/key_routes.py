@@ -10,18 +10,14 @@ SecureSuiteError subclasses; main.py turns them into JSON responses.
 """
 
 from fastapi import APIRouter, Depends
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.authentication import auth_module
+from app.authentication.dependencies import get_current_username
 from app.database.session import get_db
-from app.exceptions import AuthenticationError
 from app.key_management import key_manager
 
 router = APIRouter(prefix="/api/keys", tags=["keys"])
-
-_bearer = HTTPBearer(auto_error=False)   # missing header -> our own 401, not FastAPI's 403
 
 
 # ---------------------------------------------------------------------------
@@ -41,23 +37,6 @@ class RotateRequest(BaseModel):
 class RotateResponse(BaseModel):
     public_key_pem: str
     fingerprint: str
-
-
-# ---------------------------------------------------------------------------
-# Authentication
-# ---------------------------------------------------------------------------
-
-def get_current_username(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-) -> str:
-    """Return the logged-in user's name from the Bearer token.
-
-    The token itself is checked by the authentication module (contract section 6).
-    Raises AuthenticationError if the header is missing or the token is invalid.
-    """
-    if credentials is None:
-        raise AuthenticationError()
-    return auth_module.get_username_from_token(credentials.credentials)
 
 
 # ---------------------------------------------------------------------------

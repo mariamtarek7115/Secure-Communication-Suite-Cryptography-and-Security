@@ -24,6 +24,7 @@ from app.database.models import Key, User
 from app.exceptions import KeyNotFoundError
 from app.key_management import key_storage
 from app.schemas import b64decode, b64encode
+from app.security_log import EventType, security_log
 
 
 @dataclass
@@ -196,6 +197,11 @@ def rotate_keys(db: Session, username: str, password: str) -> bytes:
     old.is_active = False
     db.add(row)
     db.commit()   # both changes are saved together, or neither is
+    security_log.record(
+        EventType.KEY_ROTATED,
+        username=username,
+        detail="New key pair created; old key kept for earlier messages.",
+    )
 
     with _unlocked_lock:
         session = _get_unlocked(username)

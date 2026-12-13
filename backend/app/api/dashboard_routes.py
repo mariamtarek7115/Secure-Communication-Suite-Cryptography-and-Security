@@ -6,7 +6,7 @@ Owner: Lujy. Contract: docs/interface_contract.md, section 9.
     GET  /api/dashboard/attacks        -> the attacks the tampering demo can run
     POST /api/dashboard/tamper-demo    {attack} -> what happened and which check caught it
 
-All routes need `Authorization: Bearer <token>`.
+All routes need `Authorization: Bearer <token>` (checked by Habiba's get_current_username).
 
 The tampering demo encrypts a real message between two throwaway demo users with
 hybrid_crypto, applies one attack, then runs the real receive pipeline and reports
@@ -23,24 +23,21 @@ from functools import lru_cache
 from typing import Callable
 
 from fastapi import APIRouter, Depends
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from app.authentication import auth_module
+from app.authentication.dependencies import get_current_username
 from app.crypto import hashing_module, hybrid_crypto, rsa_module
 from app.crypto.integrity_module import ReplayGuard
 from app.database import models
 from app.database import session as db_session
-from app.exceptions import AuthenticationError, CryptoError
+from app.exceptions import CryptoError
 from app.schemas import EncryptedMessage, b64decode, b64encode
 from app.security_log import EventType, SecurityEvent, security_log
 
 logger = logging.getLogger("secure_suite")
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
-
-_bearer = HTTPBearer(auto_error=False)   # missing header -> our own 401, not FastAPI's 403
 
 DEMO_SENDER = "demo-alice"
 DEMO_RECIPIENT = "demo-bob"
@@ -56,22 +53,6 @@ CHECK_NAMES = {
     "ExpiredMessageError": "Replay guard: timestamp outside window",
     "DecryptionError": "RSA-OAEP / AES-GCM decryption",
 }
-
-
-# ---------------------------------------------------------------------------
-# Authentication
-# ---------------------------------------------------------------------------
-
-def get_current_username(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-) -> str:
-    """Return the logged-in user's name from the Bearer token.
-
-    Raises AuthenticationError if the header is missing or the token is invalid.
-    """
-    if credentials is None:
-        raise AuthenticationError()
-    return auth_module.get_username_from_token(credentials.credentials)
 
 
 # ---------------------------------------------------------------------------
