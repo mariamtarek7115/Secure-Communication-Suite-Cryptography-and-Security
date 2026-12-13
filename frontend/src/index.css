@@ -194,6 +194,15 @@ code { font-family: var(--mono); font-size: 0.9em; }
   .session-pill { display: none; }
 }
 
+/* ---------- My Keys (Jana) ---------- */
+
+.keys-pem summary { cursor: pointer; font-size: 0.9rem; color: var(--info-ink); }
+.keys-pem pre {
+  margin: 8px 0 0; padding: 12px; background: var(--surface-2); border-radius: var(--radius-small);
+  font-family: var(--mono); font-size: 0.75rem; overflow-x: auto;
+}
+.keys-rotate-form { max-width: 360px; }
+.keys-rotate-form .btn { align-self: flex-start; }
 /* ---------- Security dashboard (Lujy) ---------- */
 
 .dash-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
