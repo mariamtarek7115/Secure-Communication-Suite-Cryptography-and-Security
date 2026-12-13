@@ -6,10 +6,18 @@ Owner: Nada. Contract: docs/interface_contract.md, section 8.
     get_inbox()      the encrypted messages a user received
     open_message()   verify + decrypt one stored message with the user's unlocked private key
 
-The server stores ONLY the EncryptedMessage (ciphertext, encrypted session key,
+The server stores ONLY the EncryptedMessage (ciphertext, encrypted session keys,
 hash, signature). The plaintext exists in memory while a message is encrypted
-and while it is opened for its recipient, and is never written to the database
-or to a log.
+and while it is opened for its sender or recipient, and is never written to the
+database or to a log.
+
+Who can open a message (encrypt to self, protocol version 2)
+------------------------------------------------------------
+The session key is wrapped twice: `encrypted_key` for the recipient and
+`encrypted_key_sender` for the sender. The recipient opens a message with
+their key copy, the sender with theirs, so both can read it after a reload.
+Anyone else gets 404. Version-1 messages have no sender copy: the recipient
+still opens them, the sender sees error "NoSenderCopy".
 
 Replay protection for stored messages
 -------------------------------------
@@ -59,7 +67,7 @@ from app.security_log import EventType, security_log
 
 MAX_PLAINTEXT_LENGTH = 4000      # characters per message
 DEFAULT_LIMIT = 200              # messages returned per inbox / conversation request
-NOT_RECIPIENT = "NotRecipient"   # error shown when the sender looks at their own sent message
+NO_SENDER_COPY = "NoSenderCopy"  # the sender views a version-1 message (sent before sender copies)
 
 
 class MessageNotFoundError(SecureSuiteError):
@@ -89,7 +97,8 @@ def send_message(db: Session, sender: str, recipient: str, plaintext: str) -> En
     Steps:
       1. Look up the recipient's active public key (key directory).
       2. Take the sender's private key, unlocked in memory at login.
-      3. hybrid_crypto.encrypt_message(): AES-256-GCM body, RSA-OAEP session key,
+      3. hybrid_crypto.encrypt_message(): AES-256-GCM body, session key RSA-OAEP
+         wrapped for the recipient and for the sender,
          SHA-256 content hash, RSA-PSS signature.
       4. Store the EncryptedMessage with the ids of both keys (so it still opens
          after a key rotation).
@@ -238,18 +247,26 @@ def _first_time(message_id: str) -> bool:
 
 
 def open_stored_message(db: Session, username: str, row: Message) -> DecryptedMessage:
-    """Verify and decrypt a stored message for its recipient.
+    """Verify and decrypt a stored message for its recipient or its sender.
 
-    Raises KeyNotFoundError if `username` is not the recipient, AuthenticationError
-    if the private key is locked, or a CryptoError subclass if any check fails
-    (IntegrityError, InvalidSignatureError, ReplayError, ExpiredMessageError,
-    DecryptionError). Records the outcome in the security log.
+    The recipient unwraps `encrypted_key` with the key the message was sent to;
+    the sender unwraps `encrypted_key_sender` with the key that signed it.
+
+    Raises KeyNotFoundError if `username` is neither, or if the sender opens a
+    version-1 message (no sender copy); AuthenticationError if the private key
+    is locked; or a CryptoError subclass if any check fails (IntegrityError,
+    InvalidSignatureError, ReplayError, ExpiredMessageError, DecryptionError).
+    Records the outcome in the security log.
     """
-    if row.recipient != username:
-        raise KeyNotFoundError("Only the recipient can decrypt this message.")
+    if username == row.recipient:
+        key_copy, key_id = "recipient", row.recipient_key_id
+    elif username == row.sender:
+        key_copy, key_id = "sender", row.sender_key_id
+    else:
+        raise KeyNotFoundError("Only the sender and the recipient can open this message.")
 
     try:
-        recipient_private_key = key_manager.get_private_key_by_id(username, row.recipient_key_id)
+        private_key = key_manager.get_private_key_by_id(username, key_id)
     except KeyNotFoundError:
         raise AuthenticationError("Your private key is locked. Please log in again.") from None
     sender_public_key = key_manager.get_public_key_by_id(db, row.sender_key_id)
@@ -268,7 +285,7 @@ def open_stored_message(db: Session, username: str, row: Message) -> DecryptedMe
         ):
             raise IntegrityError("Stored routing data does not match the signed message header.")
         decrypted = hybrid_crypto.decrypt_message(
-            message, recipient_private_key, sender_public_key, guard
+            message, private_key, sender_public_key, guard, key_copy=key_copy
         )
     except CryptoError as exc:
         if _first_time(row.message_id):
@@ -285,8 +302,8 @@ def open_stored_message(db: Session, username: str, row: Message) -> DecryptedMe
 def open_message(db: Session, username: str, message_id: str) -> DecryptedMessage:
     """Verify and decrypt one message with the user's unlocked private key.
 
-    Raises MessageNotFoundError, KeyNotFoundError (the user is the sender, not the
-    recipient), AuthenticationError (key locked) or a CryptoError subclass.
+    Raises MessageNotFoundError, KeyNotFoundError (the sender opens a version-1
+    message), AuthenticationError (key locked) or a CryptoError subclass.
     """
     return open_stored_message(db, username, get_message_row(db, username, message_id))
 
@@ -295,13 +312,14 @@ def view_message(db: Session, username: str, row: Message) -> dict:
     """{encrypted, decrypted, error} for one stored message (contract section 9).
 
     Never raises for a failed check: `decrypted` is None and `error` names the
-    failed check, e.g. "InvalidSignatureError". The sender of a message gets
-    error "NotRecipient": only the recipient's private key can open it.
+    failed check, e.g. "InvalidSignatureError". The sender of a version-1
+    message gets error "NoSenderCopy": it was sent before sender copies were
+    added, so only the recipient's private key can open it.
     Raises AuthenticationError if the user's private key is locked.
     """
     encrypted = _to_encrypted(row)
-    if row.recipient != username:
-        return {"encrypted": encrypted, "decrypted": None, "error": NOT_RECIPIENT}
+    if username != row.recipient and encrypted.version < hybrid_crypto.SENDER_COPY_VERSION:
+        return {"encrypted": encrypted, "decrypted": None, "error": NO_SENDER_COPY}
     try:
         decrypted = open_stored_message(db, username, row)
     except CryptoError as exc:
