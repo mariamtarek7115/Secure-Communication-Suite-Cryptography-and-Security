@@ -204,6 +204,12 @@ ATTACKS: dict[str, Attack] = {
         "One bit of the RSA-encrypted AES key is flipped.",
         "encrypted_key", _flip("encrypted_key"), "IntegrityError",
     ),
+    "encrypted_key_sender": Attack(
+        "Modify the sender's key copy",
+        "One bit of the session key copy wrapped for the sender (encrypt to self) is "
+        "flipped. It is covered by the content hash and the signature like every other field.",
+        "encrypted_key_sender", _flip("encrypted_key_sender"), "IntegrityError",
+    ),
     "signature": Attack(
         "Modify the signature",
         "One bit of the RSA-PSS signature is flipped.",
