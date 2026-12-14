@@ -1,0 +1,83 @@
+/* Crypto playground page. Owner: Mariam Tarek. Every class starts with pg- (no global changes).
+   Uses only the design tokens from index.css (var(--...)). */
+
+.pg-intro { margin: -8px 0 8px; max-width: 760px; }
+
+/* Section links under the title */
+.pg-toc { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; }
+.pg-toc a {
+  padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); color: var(--text); font-size: 0.85rem; font-weight: 600; text-decoration: none;
+}
+.pg-toc a:hover { background: var(--surface-2); }
+
+/* Cards are wrapped for the section links, so restore the usual gap between cards. */
+.pg-anchor { scroll-margin-top: 16px; }
+.pg-anchor + .pg-anchor { margin-top: 16px; }
+
+.pg-proves {
+  margin: -4px 0 16px; padding: 8px 12px; border-left: 3px solid var(--accent);
+  background: var(--accent-soft); border-radius: var(--radius-small); font-size: 0.9rem;
+}
+
+.pg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }
+.pg-column { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+@media (max-width: 860px) { .pg-grid { grid-template-columns: 1fr; } }
+
+.pg-subheading { font-size: 0.95rem; margin: 20px 0 8px; }
+.pg-column > .pg-subheading:first-child { margin-top: 4px; }
+.pg-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.pg-empty { padding: 16px; border: 1px dashed var(--border); border-radius: var(--radius-small); }
+
+.pg-textarea { resize: vertical; min-height: 64px; font: inherit; }
+
+/* A labelled base64 / hex value */
+.pg-value { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pg-value-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.pg-value-label { font-weight: 600; font-size: 0.9rem; }
+.pg-value-box {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  padding: 6px 6px 6px 10px; background: var(--surface-2); border: 1px solid transparent;
+  border-radius: var(--radius-small);
+}
+.pg-value-box code { font-size: 0.8rem; word-break: break-all; max-height: 7.5em; overflow-y: auto; }
+.pg-value-hint { font-size: 0.78rem; color: var(--muted); }
+.pg-copy { flex-shrink: 0; }
+.pg-value-changed .pg-value-box { border-color: var(--info-ink); background: var(--info-soft); }
+.pg-changed-text { color: var(--info-ink); font-weight: 600; }
+
+/* Accepted / rejected outcome of one demonstration */
+.pg-outcome {
+  margin: 8px 0; padding: 10px 14px; border-radius: var(--radius-small); border: 1px solid var(--border);
+}
+.pg-outcome.ok { background: var(--accent-soft); border-color: transparent; }
+.pg-outcome.fail { background: var(--danger-soft); border-color: transparent; }
+.pg-outcome-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pg-outcome-title { font-weight: 600; font-size: 0.92rem; margin-right: auto; }
+.pg-outcome-detail { margin: 6px 0 0; font-size: 0.88rem; word-break: break-word; }
+
+/* SHA-256 digests with changed hex digits highlighted */
+.pg-hashes { display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+.pg-digest { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 0.85rem; }
+.pg-diff { background: var(--warning-soft); color: var(--warning-ink); border-radius: 2px; }
+.pg-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 0; font-size: 0.9rem; }
+
+/* RSA */
+.pg-rsa { margin-top: 8px; }
+.pg-pem {
+  margin: 8px 0 0; padding: 10px; background: var(--surface-2); border-radius: var(--radius-small);
+  font-size: 0.75rem; overflow-x: auto;
+}
+
+/* Tables reuse .dash-table; long base64 keys wrap. */
+.pg-table { margin-top: 12px; }
+.pg-break { word-break: break-all; font-size: 0.8rem; }
+
+/* Benchmark ratios */
+.pg-ratios { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 8px; }
+.pg-ratio {
+  display: flex; flex-direction: column; gap: 2px; padding: 12px 14px;
+  background: var(--surface-2); border-radius: var(--radius-small);
+}
+.pg-ratio-label { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+.pg-ratio-value { font-size: 1.15rem; font-weight: 700; }

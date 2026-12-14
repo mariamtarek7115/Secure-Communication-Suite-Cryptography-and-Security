@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from app.authentication.dependencies import get_current_username
 from app.config import Settings
 from app.crypto.aes_module import aes_decrypt, derive_key
 from app.main import create_app
@@ -26,8 +27,13 @@ HKDF = "/api/playground/hkdf"
 
 @pytest.fixture(scope="module")
 def client():
-    """One app instance for all tests in this file."""
+    """One app instance for all tests in this file, logged in as a test user.
+
+    The playground routes need a login token; token checking itself is tested
+    in test_auth.py, and the 401 without a token in test_playground_crypto_routes.py.
+    """
     app = create_app(Settings(app_env="test"))
+    app.dependency_overrides[get_current_username] = lambda: "playground-tester"
     with TestClient(app) as test_client:
         yield test_client
 

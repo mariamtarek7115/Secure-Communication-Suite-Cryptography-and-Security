@@ -9,8 +9,10 @@ Phase 1:
     POST /api/playground/aes/decrypt
     POST /api/playground/hkdf
 
-RSA and hashing demonstrations will be added after their
-respective modules are integrated.
+SHA-256, HMAC, RSA and the AES vs RSA benchmark are in
+playground_crypto_routes.py (same prefix and route class).
+
+Every route needs `Authorization: Bearer <token>`, like the rest of the API.
 
 Security:
 - For demonstration keys and sample messages only.
@@ -28,7 +30,7 @@ import base64
 import binascii
 import time
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -40,6 +42,7 @@ from pydantic import (
     field_validator,
 )
 
+from app.authentication.dependencies import get_current_username
 from app.crypto.aes_module import (
     KEY_SIZE,
     aes_decrypt,
@@ -131,6 +134,7 @@ router = APIRouter(
     prefix="/api/playground",
     tags=["playground"],
     route_class=PlaygroundRoute,
+    dependencies=[Depends(get_current_username)],   # logged-in users only (401 otherwise)
 )
 
 
