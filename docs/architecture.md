@@ -332,3 +332,104 @@ Browser (React dev server) ──HTTPS/WSS──▶ Uvicorn + FastAPI ──▶ 
 - The backend runs with `uvicorn app.main:app --ssl-certfile certs/cert.pem --ssl-keyfile certs/key.pem`.
 - Local certificates are self-signed (or created with `mkcert`) and stay in `certs/`.
 - Settings come from `.env`, loaded by `config.py`.
+
+---
+
+## 9. Limitations and future work
+
+Each item below describes what the code does today, why, and how it could be improved.
+They were checked against the code on 2026-12-14.
+
+### 9.1 Design limitations
+
+- **Trusted server, not end-to-end encrypted.** The server encrypts, signs, verifies and
+  decrypts every message, and it holds each logged-in user's unlocked private key in memory
+  (section 5). A compromised running server can read the messages of logged-in users.
+  *Why:* the project requires all cryptography in Python. *Mitigation:* move key storage,
+  encryption and decryption into the browser (WebCrypto), so the server sees only
+  ciphertext.
+- **Metadata is visible.** Sender, recipient, timestamps and message identifiers are stored
+  in plain database columns and in the signed message header, and the server sees who is
+  online and who talks to whom. Only the message body is encrypted. *Mitigation:* this is
+  hard to avoid with a central server; sealed-sender techniques or padding the traffic
+  would reduce it.
+- **Message length leaks.** AES-GCM is a stream mode, so the ciphertext is exactly as long
+  as the UTF-8 plaintext. Anyone who sees a stored or transmitted envelope learns the
+  message length (TLS does not hide lengths either). *Mitigation:* pad plaintexts to
+  fixed buckets (for example, multiples of 256 bytes) before encryption.
+- **No forward secrecy.** Session keys are wrapped with long-term RSA keys (RSA-OAEP key
+  transport). Anyone who later obtains a user's private key and the stored ciphertexts can
+  read all of that user's past messages. Key rotation limits this only for messages
+  encrypted after the rotation. *Mitigation:* ephemeral key agreement (for example
+  X25519) or a ratchet, as in the Signal protocol.
+- **Fingerprints are checked by hand.** Public keys are distributed by the server, and users
+  are asked to compare SHA-256 fingerprints in person or by phone. There is no PKI and no
+  automatic key-change warning. *Mitigation:* warn when a contact's fingerprint changes,
+  and let users mark a contact as verified.
+- **AES-GCM is not key-committing ("invisible salamanders").** This cannot be exploited
+  today, because the server builds every message from one plaintext and one session key
+  (section 4.2). It would matter in a client-side design. *Mitigation:* a key-committing
+  scheme, or a hash of the session key inside the signed payload.
+
+### 9.2 Implementation limitations
+
+<!-- PASSWORD HASHING ITEM: self-contained so it can be replaced if the algorithm changes
+     (e.g. bcrypt to Argon2id). Also update docs/report/07_discussion_and_conclusion.md. -->
+- **Password hashing: bcrypt, cost 12, 72-byte limit.** Passwords are hashed with bcrypt at
+  cost factor 12 (`BCRYPT_ROUNDS` in `auth_module.py`, about 0.25 s per hash). bcrypt reads
+  only the first 72 bytes of a password. The suite therefore **rejects** longer passwords
+  (`BCRYPT_MAX_BYTES`) instead of silently truncating them, and the registration form
+  shows the limit. Long passphrases, especially in non-Latin scripts (an Arabic letter
+  takes 2 bytes in UTF-8), can reach the limit sooner than users expect. bcrypt is also
+  not memory-hard, so GPU guessing is cheaper than with a memory-hard function.
+  *Mitigation:* Argon2id (memory-hard, no 72-byte limit), with rehash-on-login to
+  migrate existing users.
+- **Login token in the WebSocket URL.** Browsers cannot set headers on a WebSocket, so the
+  chat connects to `wss://…/ws?token=…`. The suite's own logs are protected:
+  `TokenRedactingFilter` removes the token from Uvicorn's log lines. However, any other
+  proxy or server in front of the app could log the full URL. *Mitigation:* a short-lived,
+  single-use ticket in the URL, or send the token as the first WebSocket message.
+- **Token kept in sessionStorage.** The login token is readable by JavaScript in the tab, so
+  a cross-site scripting bug could steal it. It expires after 60 minutes. *Mitigation:* an
+  `HttpOnly`, `Secure`, `SameSite=Strict` cookie, plus a strict Content Security Policy.
+- **"Live · WSS" label is fixed text.** The chat's connection badge says "Live · WSS"
+  whenever the socket is open. The same applies to the sentence under the chat that
+  mentions HTTPS and WSS. It is still shown when the app runs without certificates over
+  plain `ws://`. *Mitigation:* derive the label from `window.location.protocol`.
+- **State kept in memory, lost on restart.** The following are held in process memory:
+  - the security log (newest 500 events);
+  - the dashboard counters and the demo tally;
+  - the login lockout table;
+  - the list of logged-out (revoked) tokens;
+  - the unlocked private keys.
+
+  A restart clears the dashboard statistics and resets lockouts. It also forces everyone to
+  log in again, because the keys are locked. A token that was logged out before the restart
+  becomes usable again until it expires (at most 60 minutes), although its user's keys stay
+  locked until the next login. Replay protection does not depend on memory: message IDs are
+  UNIQUE in the database. *Mitigation:* store the log, the counters, the lockouts and the
+  revocations in the database or in Redis.
+- **Single process, SQLite.** Because of the in-memory state above and the WebSocket
+  connection registry, the suite runs as one process. *Mitigation:* a shared store
+  (Redis), a message broker for WebSocket fan-out, and PostgreSQL.
+- **No rate limiting.** Apart from the login lockout and request size limits (4,000
+  characters per message, playground input limits), nothing limits how often an
+  authenticated user can call the API. The lockout also lets anyone lock an account by
+  guessing its password five times. *Mitigation:* per-IP and per-user rate limits (for
+  example `slowapi` or a reverse proxy), and CAPTCHA or exponential backoff instead of a
+  hard lockout.
+- **Spaces-only messages.** The chat form refuses a blank message, but the API accepts a
+  message made only of spaces (it checks only 1 to 4,000 characters). *Mitigation:* reject
+  `plaintext.strip() == ""` on the server.
+- **Demo deployment.** Certificates come from a local CA (mkcert) and the frontend is served
+  by the Vite dev server. *Mitigation:* a production build behind a web server with a
+  public CA certificate and HSTS.
+
+### 9.3 Testing limitations
+
+- The backend has 622 automated tests (see `docs/test_results.md`). The frontend has no
+  automated unit tests. `backend/tests/test_end_to_end.py` is still a placeholder.
+  Browser behaviour was checked by the Playwright script `scripts/take_screenshots.py` and
+  by hand.
+- Benchmark figures (playground and `docs/benchmark_results.md`) depend on the machine and
+  its load. They are indicative only.
