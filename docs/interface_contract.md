@@ -51,7 +51,7 @@ Mariam Ibrahim owns `test_end_to_end.py` and CI.
 | Signatures | RSA-PSS | 2048-bit key, SHA-256, MGF1-SHA-256, 32-byte salt (= digest size, RFC 8017) |
 | Hashing | SHA-256 | |
 | Key derivation | HKDF-SHA-256 | |
-| Password hashing | bcrypt | |
+| Password hashing | Argon2id | argon2-cffi defaults (RFC 9106 low-memory profile); legacy bcrypt hashes verified and upgraded at login |
 
 ---
 
@@ -368,10 +368,11 @@ def get_private_key_by_id(username: str, key_id: int) -> bytes
 ## 6. Authentication: `app/authentication/auth_module.py` *(Habiba)*
 
 ```python
-def hash_password(password: str) -> str            # bcrypt
+def hash_password(password: str) -> str            # Argon2id ("$argon2id$...")
 def verify_password(password: str, password_hash: str) -> bool
+    """Accepts Argon2id and legacy bcrypt ("$2b$...") hashes. Never raises."""
 def validate_password_strength(password: str) -> None
-    """Raises WeakPasswordError. Policy: ≥ 8 chars, at least one letter and one digit."""
+    """Raises WeakPasswordError. Policy: 8-256 chars, at least one letter and one digit."""
 
 def register_user(db: Session, username: str, password: str) -> User
     """Validates, hashes, saves, then calls key_manager.create_user_keys().

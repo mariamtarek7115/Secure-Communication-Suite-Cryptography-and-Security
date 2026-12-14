@@ -10,7 +10,9 @@ import base64
 import json
 import time
 
+import bcrypt
 import pytest
+from argon2 import PasswordHasher
 
 from app.crypto import hashing_module, rsa_module
 from app.database import models
@@ -52,9 +54,10 @@ real_keys_ready = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def fast_bcrypt(monkeypatch):
-    """bcrypt cost 4 instead of 12 so the tests run fast. The real code uses 12."""
-    monkeypatch.setattr(auth_module, "BCRYPT_ROUNDS", 4)
+def fast_argon2(monkeypatch):
+    """Cheap Argon2id parameters so the tests run fast. The real code uses RFC 9106's
+    defaults (time_cost=3, 64 MiB, parallelism=4)."""
+    monkeypatch.setattr(auth_module, "_password_hasher", PasswordHasher(time_cost=1, memory_cost=8, parallelism=1))
     monkeypatch.setattr(auth_module, "_dummy_hash", None)
 
 
@@ -128,7 +131,7 @@ def _b64url(data: bytes) -> str:
 
 def test_hash_and_verify_password():
     password_hash = auth_module.hash_password(PASSWORD)
-    assert password_hash.startswith("$2b$")
+    assert password_hash.startswith("$argon2id$")
     assert PASSWORD not in password_hash
     assert auth_module.verify_password(PASSWORD, password_hash)
     assert not auth_module.verify_password(WRONG_PASSWORD, password_hash)
@@ -140,14 +143,16 @@ def test_same_password_gives_different_hashes():
 
 
 def test_verify_password_never_raises_on_bad_hash():
-    assert auth_module.verify_password(PASSWORD, "not-a-bcrypt-hash") is False
+    assert auth_module.verify_password(PASSWORD, "not-a-hash") is False
     assert auth_module.verify_password(PASSWORD, "") is False
+    assert auth_module.verify_password(PASSWORD, "$argon2id$v=19$broken") is False
+    assert auth_module.verify_password(PASSWORD, "$2b$12$broken") is False
 
 
 @pytest.mark.parametrize(
     "password",
-    ["short1", "onlyletters", "1234567890", "a1" * 40, ""],
-    ids=["too-short", "no-digit", "no-letter", "over-72-bytes", "empty"],
+    ["short1", "onlyletters", "1234567890", "a1" * 129, ""],
+    ids=["too-short", "no-digit", "no-letter", "over-256-characters", "empty"],
 )
 def test_weak_passwords_rejected(password):
     with pytest.raises(WeakPasswordError):
@@ -158,11 +163,23 @@ def test_strong_password_accepted():
     auth_module.validate_password_strength(PASSWORD)
 
 
-def test_multibyte_password_limit_counts_bytes():
-    """bcrypt's limit is 72 bytes, not characters: 30 Arabic letters are 60 bytes."""
-    auth_module.validate_password_strength("س" * 30 + "1")
+def test_long_passwords_accepted_up_to_the_cap():
+    """No more 72-byte limit: 100 Arabic letters (200 bytes) are fine, the cap is
+    256 characters, and every character counts (no silent truncation)."""
+    long_password = "س" * 100 + "1"
+    auth_module.validate_password_strength(long_password)
+    auth_module.validate_password_strength("a1" * 128)
     with pytest.raises(WeakPasswordError):
-        auth_module.validate_password_strength("س" * 40 + "1")
+        auth_module.validate_password_strength("a1" * 128 + "x")
+    password_hash = auth_module.hash_password(long_password)
+    assert auth_module.verify_password(long_password, password_hash)
+    assert not auth_module.verify_password("س" * 100 + "2", password_hash)
+
+
+def test_hash_password_rejects_over_long_password():
+    with pytest.raises(WeakPasswordError):
+        auth_module.hash_password("a1" * 200)
+    assert auth_module.verify_password("a1" * 200, auth_module.hash_password(PASSWORD)) is False
 
 
 # ---------------------------------------------------------------------------
@@ -213,6 +230,122 @@ def test_unknown_user_and_wrong_password_look_the_same(db, fake_keys):
     with pytest.raises(AuthenticationError) as unknown_user:
         auth_module.authenticate_user(db, "nobody", PASSWORD)
     assert str(wrong_password.value) == str(unknown_user.value)
+
+
+def test_dummy_hash_for_unknown_users_is_argon2id():
+    """Unknown usernames are checked against an Argon2id hash, so they cost as much
+    time as a wrong password for a (new) real account."""
+    assert auth_module._get_dummy_hash().startswith("$argon2id$")
+
+
+# ---------------------------------------------------------------------------
+# Migration from bcrypt: old accounts keep working and are upgraded at login
+# ---------------------------------------------------------------------------
+
+def _legacy_bcrypt_hash(password: str) -> str:
+    """A hash like the ones stored before the switch ($2b$12$..., cost 4 for speed)."""
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=4)).decode("ascii")
+
+
+def _add_legacy_user(db, username: str = "olduser") -> User:
+    user = User(username=username, password_hash=_legacy_bcrypt_hash(PASSWORD))
+    db.add(user)
+    db.commit()
+    return user
+
+
+def test_new_users_get_an_argon2id_hash(db, fake_keys):
+    user = auth_module.register_user(db, "mariam", PASSWORD)
+    assert user.password_hash.startswith("$argon2id$")
+    db.expire_all()
+    assert auth_module.get_user(db, "mariam").password_hash.startswith("$argon2id$")
+
+
+def test_verify_password_accepts_legacy_bcrypt_hash():
+    legacy = _legacy_bcrypt_hash(PASSWORD)
+    assert auth_module.verify_password(PASSWORD, legacy)
+    assert not auth_module.verify_password(WRONG_PASSWORD, legacy)
+
+
+def test_legacy_bcrypt_user_logs_in_and_is_upgraded(db, fake_keys):
+    _add_legacy_user(db)
+    assert auth_module.authenticate_user(db, "olduser", PASSWORD).username == "olduser"
+    db.expire_all()   # read the row again from the database
+    stored = auth_module.get_user(db, "olduser").password_hash
+    assert stored.startswith("$argon2id$")
+    assert auth_module.verify_password(PASSWORD, stored)
+    # And the upgraded account keeps working.
+    assert auth_module.authenticate_user(db, "olduser", PASSWORD).username == "olduser"
+
+
+def test_legacy_bcrypt_user_wrong_password_fails_and_is_not_upgraded(db, fake_keys):
+    user = _add_legacy_user(db)
+    old_hash = user.password_hash
+    with pytest.raises(AuthenticationError) as wrong_password:
+        auth_module.authenticate_user(db, "olduser", WRONG_PASSWORD)
+    with pytest.raises(AuthenticationError) as unknown_user:
+        auth_module.authenticate_user(db, "nobody", PASSWORD)
+    assert str(wrong_password.value) == str(unknown_user.value)   # same message as before
+    assert auth_module.failed_attempts("olduser") == 1
+    db.expire_all()
+    assert auth_module.get_user(db, "olduser").password_hash == old_hash
+
+
+def test_argon2id_user_wrong_password_fails(db, fake_keys):
+    auth_module.register_user(db, "mariam", PASSWORD)
+    with pytest.raises(AuthenticationError):
+        auth_module.authenticate_user(db, "mariam", WRONG_PASSWORD)
+    assert auth_module.failed_attempts("mariam") == 1
+
+
+def test_legacy_bcrypt_user_is_locked_out_like_everyone(db, fake_keys):
+    _add_legacy_user(db)
+    for _ in range(auth_module.MAX_FAILED_ATTEMPTS):
+        with pytest.raises(AuthenticationError):
+            auth_module.authenticate_user(db, "olduser", WRONG_PASSWORD)
+    with pytest.raises(AuthenticationError, match="Too many failed login attempts"):
+        auth_module.authenticate_user(db, "olduser", PASSWORD)
+    db.expire_all()
+    assert auth_module.get_user(db, "olduser").password_hash.startswith("$2b$")
+
+
+def test_verify_current_password_upgrades_legacy_hash(db, fake_keys):
+    """Key rotation's password check is the same verify-and-upgrade as login."""
+    _add_legacy_user(db)
+    auth_module.verify_current_password(db, "olduser", PASSWORD, action="key rotation")
+    db.expire_all()
+    assert auth_module.get_user(db, "olduser").password_hash.startswith("$argon2id$")
+
+
+def test_argon2id_hash_with_old_parameters_is_upgraded(db, fake_keys, monkeypatch):
+    """Raising the Argon2 parameters later upgrades existing hashes at the next login."""
+    auth_module.register_user(db, "mariam", PASSWORD)
+    old_hash = auth_module.get_user(db, "mariam").password_hash
+    monkeypatch.setattr(
+        auth_module, "_password_hasher", PasswordHasher(time_cost=2, memory_cost=16, parallelism=1)
+    )
+    auth_module.authenticate_user(db, "mariam", PASSWORD)
+    db.expire_all()
+    new_hash = auth_module.get_user(db, "mariam").password_hash
+    assert new_hash != old_hash and "m=16,t=2,p=1" in new_hash
+
+
+def test_login_still_succeeds_if_saving_the_upgrade_fails(db, fake_keys, monkeypatch):
+    _add_legacy_user(db)
+
+    def broken_commit():
+        raise auth_module.sa_exc.OperationalError("UPDATE users", {}, Exception("disk full"))
+
+    monkeypatch.setattr(db, "commit", broken_commit)
+    assert auth_module.authenticate_user(db, "olduser", PASSWORD).username == "olduser"
+
+
+def test_api_legacy_bcrypt_user_can_log_in(client, db, fake_keys):
+    _add_legacy_user(db)
+    response = client.post("/api/auth/login", json={"username": "olduser", "password": PASSWORD})
+    assert response.status_code == 200
+    db.expire_all()
+    assert auth_module.get_user(db, "olduser").password_hash.startswith("$argon2id$")
 
 
 def test_lockout_after_repeated_failures(db, fake_keys):

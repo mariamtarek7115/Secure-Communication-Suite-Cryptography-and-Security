@@ -4,6 +4,7 @@ Owner: Jana. Run from backend/:  pytest tests/test_key_management.py -v
 """
 
 import pytest
+from argon2 import PasswordHasher
 from Crypto.PublicKey import RSA
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
@@ -38,7 +39,9 @@ teammates_ready = pytest.mark.skipif(
 def fast_scrypt(monkeypatch):
     """Lower scrypt's cost so the tests run fast. The real code uses N = 2**17."""
     monkeypatch.setattr(key_storage, "SCRYPT_N", 2**10)
-    monkeypatch.setattr(auth_module, "BCRYPT_ROUNDS", 4)   # real code: 12
+    monkeypatch.setattr(   # cheap Argon2id; real code: RFC 9106 defaults
+        auth_module, "_password_hasher", PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+    )
 
 
 @pytest.fixture(autouse=True)

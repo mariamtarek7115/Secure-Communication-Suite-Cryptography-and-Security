@@ -10,7 +10,7 @@ treats every 401 as an expired session, so the user was logged out. Now:
 - 500 (not counted as a failed login) if the verified password still cannot
   decrypt the stored private key.
 
-Everything runs through the real HTTP API with real login tokens. Only bcrypt
+Everything runs through the real HTTP API with real login tokens. Only Argon2id
 cost, scrypt cost and RSA key generation are sped up.
 """
 
@@ -18,7 +18,9 @@ import itertools
 import json
 import logging
 
+import bcrypt
 import pytest
+from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -28,7 +30,7 @@ from app import schemas
 from app.authentication import auth_module
 from app.communication import communication, websocket_manager
 from app.crypto import rsa_module
-from app.database.models import Base, Key
+from app.database.models import Base, Key, User
 from app.database.session import get_db
 from app.key_management import key_manager, key_storage
 from app.main import create_app
@@ -52,7 +54,9 @@ def fast_crypto(monkeypatch, keypair_pool):
     pool = itertools.cycle(keypair_pool)
     monkeypatch.setattr(rsa_module, "generate_rsa_keypair", lambda bits=2048: next(pool))
     monkeypatch.setattr(key_storage, "SCRYPT_N", 2**10)
-    monkeypatch.setattr(auth_module, "BCRYPT_ROUNDS", 4)
+    monkeypatch.setattr(   # cheap Argon2id; real code: RFC 9106 defaults
+        auth_module, "_password_hasher", PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+    )
     monkeypatch.setattr(auth_module, "_dummy_hash", None)
 
 
@@ -205,6 +209,53 @@ class TestCorrectPassword:
             rotate(client, alice, WRONG_PASSWORD)
         assert rotate(client, alice, PASSWORD).status_code == 200
         assert auth_module.failed_attempts("alice") == 0
+
+    def test_new_account_hash_is_argon2id_before_and_after(self, client, db, alice):
+        assert stored_hash(db, "alice").startswith("$argon2id$")
+        assert rotate(client, alice, PASSWORD).status_code == 200
+        assert stored_hash(db, "alice").startswith("$argon2id$")
+
+
+# ---------------------------------------------------------------------------
+# Accounts created before Argon2id (bcrypt hash): rotation still works
+# ---------------------------------------------------------------------------
+
+def stored_hash(db, username: str) -> str:
+    db.expire_all()
+    return db.scalar(select(User).where(User.username == username)).password_hash
+
+
+@pytest.fixture
+def legacy_alice(client, db, alice):
+    """alice, logged in, whose login hash is an old bcrypt one. Her private key is
+    untouched: it is encrypted under its own password-derived key (key_storage)."""
+    user = db.scalar(select(User).where(User.username == "alice"))
+    user.password_hash = bcrypt.hashpw(PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode()
+    db.commit()
+    return alice
+
+
+class TestLegacyBcryptAccount:
+    def test_correct_password_rotates_and_upgrades_the_hash(self, client, db, legacy_alice):
+        before = active_fingerprint(client, legacy_alice)
+        response = rotate(client, legacy_alice, PASSWORD)
+        assert response.status_code == 200
+        assert response.json()["fingerprint"] != before
+        assert stored_hash(db, "alice").startswith("$argon2id$")
+        assert login(client, "alice").status_code == 200   # still logs in afterwards
+
+    def test_wrong_password_is_403_and_hash_unchanged(self, client, db, legacy_alice):
+        before = stored_hash(db, "alice")
+        response = rotate(client, legacy_alice, WRONG_PASSWORD)
+        assert response.status_code == 403
+        assert still_logged_in(client, legacy_alice)
+        assert login_failed_count() == 1
+        assert stored_hash(db, "alice") == before
+
+    def test_login_upgrades_and_private_key_still_unlocks(self, client, db, legacy_alice):
+        assert login(client, "alice").status_code == 200   # unlocks the private key too
+        assert stored_hash(db, "alice").startswith("$argon2id$")
+        assert rotate(client, legacy_alice, PASSWORD).status_code == 200
 
 
 # ---------------------------------------------------------------------------

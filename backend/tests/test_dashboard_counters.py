@@ -8,7 +8,7 @@ Covers the fix for two dashboard bugs:
   every viewer and outcome), and demo attacks looked like they should count.
 
 Uses the real auth module, crypto pipeline, key manager and security log, with an
-in-memory database. Only bcrypt cost, RSA key generation and scrypt are sped up.
+in-memory database. Only Argon2id cost, RSA key generation and scrypt are sped up.
 """
 
 import itertools
@@ -16,6 +16,7 @@ import json
 import logging
 
 import pytest
+from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -56,7 +57,9 @@ def fast_crypto(monkeypatch, keypair_pool):
     pool = itertools.cycle(keypair_pool)
     monkeypatch.setattr(rsa_module, "generate_rsa_keypair", lambda bits=2048: next(pool))
     monkeypatch.setattr(key_storage, "SCRYPT_N", 2**10)
-    monkeypatch.setattr(auth_module, "BCRYPT_ROUNDS", 4)
+    monkeypatch.setattr(   # cheap Argon2id; real code: RFC 9106 defaults
+        auth_module, "_password_hasher", PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+    )
     monkeypatch.setattr(auth_module, "_dummy_hash", None)
 
 

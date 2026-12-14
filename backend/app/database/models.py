@@ -26,7 +26,7 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(128))   # bcrypt hash, never the password
+    password_hash: Mapped[str] = mapped_column(String(128))   # Argon2id hash (legacy: bcrypt), never the password
     created_at: Mapped[int] = mapped_column(default=_now)
 
     keys: Mapped[list["Key"]] = relationship(back_populates="user")

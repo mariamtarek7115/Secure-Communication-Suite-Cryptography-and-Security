@@ -15,7 +15,8 @@ python-dotenv==1.2.4
 
 # --- Cryptography ---
 pycryptodome==4.7.0            # AES-GCM, RSA-OAEP/PSS, SHA-256, HMAC, HKDF, scrypt
-bcrypt==5.1.0                  # password hashing
+argon2-cffi==25.1.0            # password hashing: Argon2id (RFC 9106)
+bcrypt==5.1.0                  # only to verify legacy hashes until each user is upgraded
 
 # --- Database ---
 SQLAlchemy==2.1.10

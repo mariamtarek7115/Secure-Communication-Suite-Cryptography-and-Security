@@ -137,7 +137,7 @@ summarises the tables.
 
 | Table | Main columns | Sensitive data and how it is protected |
 |---|---|---|
-| `users` | `id`, `username` (unique), `password_hash`, `created_at` | Password stored only as a bcrypt hash (Section 5.5) |
+| `users` | `id`, `username` (unique), `password_hash`, `created_at` | Password stored only as an Argon2id hash (Section 5.5) |
 | `keys` | `id`, `user_id`, `public_key_pem`, `encrypted_private_key`, `fingerprint`, `is_active`, `created_at` | Private key stored only encrypted (Table 5.4.1) |
 | `messages` | `id`, `message_id` (unique), `sender`, `recipient`, `timestamp`, `payload_json`, `sender_key_id`, `recipient_key_id`, `created_at` | Content stored only as ciphertext inside `payload_json` |
 
