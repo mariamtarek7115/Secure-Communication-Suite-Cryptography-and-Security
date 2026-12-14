@@ -35,8 +35,8 @@ of the receive pipeline as well as its outcome.
 
 The attacks were simulated at two levels. Unit tests attack each module in isolation, and
 end-to-end tests attack complete messages produced by the real hybrid encryption pipeline.
-The same twelve message attacks are also available interactively in the security dashboard,
-which runs them against a freshly encrypted message during the demonstration. All tests
+Twelve message attacks, plus an unmodified control message, are also available interactively
+in the security dashboard, which runs them against a freshly encrypted message during the demonstration. All tests
 below passed with every module integrated.
 
 ### Message Attacks
@@ -47,8 +47,8 @@ no key.
 
 | # | Attack | Simulation | Expected result | Actual result | Detecting check |
 |------------|------------------------|------------------------------------------|------------------------|------------------------|------------------------------------|
-| 1 | Naive tampering | Flip one bit of the ciphertext, nonce, tag or encrypted key; or change the sender, recipient, timestamp or message identifier (8 fields) | Rejected | Rejected (8/8) | SHA-256 content hash (`IntegrityError`) |
-| 2 | Informed tampering | As 1, then recompute the content hash (8 fields) | Rejected | Rejected (8/8) | RSA-PSS signature (`InvalidSignatureError`) |
+| 1 | Naive tampering | Flip one bit of the ciphertext, nonce, tag, encrypted key or sender's key copy; or change the sender, recipient, timestamp or message identifier (9 fields) | Rejected | Rejected (9/9) | SHA-256 content hash (`IntegrityError`) |
+| 2 | Informed tampering | As 1, then recompute the content hash (9 fields) | Rejected | Rejected (9/9) | RSA-PSS signature (`InvalidSignatureError`) |
 | 3 | Hash or signature modified | Change the content hash; flip one bit of the signature | Rejected | Rejected | Content hash; signature |
 | 4 | Impersonation | Mallory signs a message as "alice" with her own key; or changes the sender name and recomputes the hash | Rejected | Rejected | RSA-PSS signature |
 | 5 | Wrong sender key | The receiver verifies with a key that is not the sender's | Rejected | Rejected | RSA-PSS signature |
@@ -58,7 +58,7 @@ no key.
 | 9 | Old or future message | Validly signed message timestamped 10 minutes in the past or future | Rejected | Rejected | Replay guard (`ExpiredMessageError`) |
 | 10 | Identifier burning | Forgery reusing a genuine message's identifier arrives first | Forgery rejected; genuine message still accepted | As expected | Signature check runs before the replay guard |
 | 11 | Concurrent replay | 20 copies of one message submitted at the same moment | Exactly one accepted | 1 accepted, 19 rejected | Atomic replay guard |
-| 12 | Downgrade | Message re-signed claiming DES-CBC, or protocol version 2 | Rejected | Rejected | Version and algorithm check (`CryptoError`) |
+| 12 | Downgrade | Message re-signed claiming DES-CBC, or protocol version 3 | Rejected | Rejected | Version and algorithm check (`CryptoError`) |
 | 13 | Forged message decrypted early | Forged message submitted while decryption functions are replaced by a spy | Rejected without any decryption | Spy never called | Verify-before-decrypt order |
 
 : Table 6.4.1: Attack simulations on messages
