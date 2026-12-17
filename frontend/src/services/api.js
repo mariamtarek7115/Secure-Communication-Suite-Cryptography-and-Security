@@ -57,12 +57,14 @@ export class ApiError extends Error {
    * @param {number} status  HTTP status (0 = network error)
    * @param {string} message text from the backend's "detail", safe to show
    * @param {string|null} error  exception name, e.g. "InvalidSignatureError"
+   * @param {number} retryAfter  seconds from the Retry-After header (login lockout), else 0
    */
-  constructor(status, message, error = null) {
+  constructor(status, message, error = null, retryAfter = 0) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.error = error
+    this.retryAfter = retryAfter
   }
 }
 
@@ -108,7 +110,8 @@ export async function request(path, { method = 'GET', body, auth = true } = {}) 
       clearSession()
       unauthorizedHandler?.()
     }
-    throw new ApiError(response.status, describe(data?.detail), data?.error ?? null)
+    const retryAfter = Number.parseInt(response.headers.get('Retry-After'), 10) || 0
+    throw new ApiError(response.status, describe(data?.detail), data?.error ?? null, retryAfter)
   }
   return data
 }

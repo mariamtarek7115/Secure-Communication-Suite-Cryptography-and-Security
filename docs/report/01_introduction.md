@@ -27,7 +27,7 @@ TARGET: 2 to 3 pages.
      3. Provide integrity, authenticity and non-repudiation using SHA-256 and RSA-PSS signatures.
      4. Prevent replay attacks using unique message identifiers and timestamps.
      5. Protect keys at rest and manage their life cycle (generation, distribution, rotation).
-     6. Authenticate users securely (bcrypt passwords, HMAC-signed tokens).
+     6. Authenticate users securely (Argon2id passwords, HMAC-signed tokens).
      7. Secure the service in transit using HTTPS/WSS.
      8. Verify every security property through automated tests and attack simulations.
      The conclusion (chapter 7) must say which objectives were met, with evidence. -->

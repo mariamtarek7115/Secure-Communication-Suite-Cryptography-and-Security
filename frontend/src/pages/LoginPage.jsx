@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, AuthLayout, Button, Input } from '../components'
 import { useAuth } from '../context/AuthContext'
+import useLockoutCountdown from '../hooks/useLockoutCountdown'
 
 export default function LoginPage() {
   const { user, login } = useAuth()
@@ -13,6 +14,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const lockout = useLockoutCountdown() // live "Try again in N seconds" after too many failures
 
   const goTo = location.state?.from && location.state.from !== '/login' ? location.state.from : '/chat'
   if (user) return <Navigate to={goTo} replace />
@@ -20,12 +22,13 @@ export default function LoginPage() {
   const onSubmit = async (event) => {
     event.preventDefault()
     setError('')
+    lockout.clear()
     setLoading(true)
     try {
       await login(username.trim(), password)
       navigate(goTo, { replace: true })
     } catch (e) {
-      setError(e.message) // "Invalid credentials." or the lockout message
+      if (!lockout.start(e)) setError(e.message) // "Invalid credentials."; lockouts count down
       setPassword('')
     } finally {
       setLoading(false)
@@ -40,12 +43,16 @@ export default function LoginPage() {
     >
       <Alert type="success">{location.state?.registered}</Alert>
       <Alert type="info">{!location.state?.registered && location.state?.notice}</Alert>
-      <Alert type="error">{error}</Alert>
+      <Alert type="error">{lockout.message || error}</Alert>
+      <Alert type="info">{lockout.ended && 'You can try to log in again now.'}</Alert>
       <form onSubmit={onSubmit} className="form" noValidate>
         <Input
           label="Username"
           value={username}
-          onChange={(e) => setUsername(e.target.value)}
+          onChange={(e) => {
+            setUsername(e.target.value)
+            lockout.clear() // the lock belongs to one username
+          }}
           autoComplete="username"
           autoFocus={!username}
           required
@@ -59,7 +66,7 @@ export default function LoginPage() {
           autoFocus={!!username}
           required
         />
-        <Button type="submit" block loading={loading} disabled={!username.trim() || !password}>
+        <Button type="submit" block loading={loading} disabled={!username.trim() || !password || lockout.locked}>
           Log in
         </Button>
       </form>

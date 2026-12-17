@@ -1,5 +1,5 @@
 // Registration page. Owner: Habiba.
-// POST /api/auth/register -> the server stores a bcrypt hash of the password and creates the
+// POST /api/auth/register -> the server stores an Argon2id hash of the password and creates the
 // user's RSA-2048 key pair (private key encrypted with the password). We show the fingerprint
 // of the new public key so the user can compare it with contacts out of band.
 import { useState } from 'react'

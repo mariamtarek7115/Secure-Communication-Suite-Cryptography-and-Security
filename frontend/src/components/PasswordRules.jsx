@@ -4,13 +4,11 @@
  */
 import { CheckIcon, XIcon } from './Icons'
 
-const encoder = new TextEncoder()
-
 export const PASSWORD_RULES = [
   { label: 'At least 8 characters', test: (p) => p.length >= 8 },
   { label: 'At least one letter', test: (p) => /\p{L}/u.test(p) },
   { label: 'At least one digit', test: (p) => /\p{Nd}/u.test(p) },
-  { label: 'At most 72 bytes (bcrypt limit)', test: (p) => encoder.encode(p).length <= 72 },
+  { label: 'At most 256 characters', test: (p) => [...p].length <= 256 },
 ]
 
 export const passwordIsValid = (password) => PASSWORD_RULES.every((rule) => rule.test(password))

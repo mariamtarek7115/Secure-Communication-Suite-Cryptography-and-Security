@@ -58,7 +58,7 @@ class OkResponse(BaseModel):
 # Routes
 # ---------------------------------------------------------------------------
 # The routes are plain `def` (not async): FastAPI runs them in a worker thread,
-# so slow bcrypt hashing and RSA key generation never block the event loop.
+# so slow Argon2id hashing and RSA key generation never block the event loop.
 
 @router.post("/register", response_model=UserResponse, status_code=201)
 def register(body: RegisterRequest, db: Session = Depends(get_db)) -> UserResponse:

@@ -194,7 +194,7 @@ verify, without storing session state, that the token was issued by itself and h
 expired. JSON Web Tokens are a widely used format for such tokens.
 
 **Choice for this project.** Password-based authentication, since the specification
-permits it and it requires no client certificates. Passwords are hashed with bcrypt,
+permits it and it requires no client certificates. Passwords are hashed with Argon2id [35],
 login failures return a single generic error, and access tokens are signed with
 HMAC-SHA-256 and expire after one hour.
 
@@ -241,7 +241,7 @@ Table 2.3 summarizes the alternatives reviewed and the choices made.
 | RSA padding | Textbook, PKCS#1 v1.5, OAEP / PSS | Textbook malleable; v1.5 padding oracle [9] | OAEP and PSS, uniform errors |
 | Hash | MD5, SHA-1, SHA-256 | MD5 and SHA-1 collisions [28], [29] | SHA-256 |
 | Message integrity | Hash, HMAC, signature | Hash forgeable; HMAC lacks non-repudiation | Signature, plus hash and GCM tag |
-| Password storage | Fast hash, PBKDF2, bcrypt, scrypt, Argon2 | Fast hashes and PBKDF2 GPU-friendly | bcrypt for passwords; slow KDF for key storage |
+| Password storage | Fast hash, PBKDF2, bcrypt, scrypt, Argon2 | Fast hashes and PBKDF2 GPU-friendly | Argon2id for passwords; slow KDF for key storage |
 | Key distribution | PKI, web of trust, directory with fingerprints | PKI heavy; web of trust hard to use | Directory with fingerprints |
 | Replay | Sequence numbers, identifiers, timestamps | Each alone incomplete [38] | Identifier and timestamp window |
 

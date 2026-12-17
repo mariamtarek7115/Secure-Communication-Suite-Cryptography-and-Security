@@ -17,7 +17,7 @@ The interface contract says *what* each function does; this document says *why* 
 | **Authenticity** | The receiver knows who sent the message | RSA-PSS signature + public key fingerprints |
 | **Non-repudiation** | The sender cannot deny sending it | RSA-PSS (only the sender holds the private key) |
 | **Freshness** | Old messages cannot be re-sent | `message_id` + `timestamp` checked by `ReplayGuard` |
-| **Access control** | Only registered, logged-in users can act | bcrypt passwords + HMAC-signed tokens |
+| **Access control** | Only registered, logged-in users can act | Argon2id passwords + HMAC-signed tokens |
 | **Protection at rest** | A stolen database does not reveal keys | Private keys encrypted with a password-derived key (scrypt/PBKDF2 + AES-GCM) |
 
 ---
@@ -95,7 +95,7 @@ from the rest of the app, which prevents circular imports.
 | `encryption_worker` | Mariam Ibrahim | Encrypts messages on background threads (queue-based) |
 | `key_storage` | Jana | Encrypts private keys at rest with a password-derived key |
 | `key_manager` | Jana | Key generation, distribution (public keys), unlock/lock, rotation |
-| `auth_module` | Habiba | Registration, bcrypt password checks, HMAC-signed tokens |
+| `auth_module` | Habiba | Registration, Argon2id password checks (legacy bcrypt upgraded at login), HMAC-signed tokens |
 | `communication` | Nada | Send, inbox and open-message logic; connects services to crypto |
 | `websocket_manager` | Nada | Real-time delivery of new messages |
 | `database` | Jana | SQLAlchemy models and sessions |
@@ -117,7 +117,7 @@ sequenceDiagram
 
     U->>API: POST /register {username, password}
     API->>A: register_user()
-    A->>A: validate_password_strength(), hash_password() (bcrypt)
+    A->>A: validate_password_strength(), hash_password() (Argon2id)
     A->>DB: save user
     A->>K: create_user_keys(password)
     K->>K: generate_rsa_keypair()
@@ -132,7 +132,7 @@ sequenceDiagram
     API-->>U: {access_token}
 ```
 
-The password is used twice and stored zero times: bcrypt checks the login, and a separate
+The password is used twice and stored zero times: Argon2id checks the login, and a separate
 slow KDF turns it into the key that unlocks the private key.
 
 ### 4.2 Sending a message (hybrid encryption)
@@ -243,7 +243,7 @@ What this design protects against, and what it does not:
 | Protected | Not protected |
 |---|---|
 | Network eavesdropping and tampering (TLS + message encryption and signatures) | A compromised or malicious running server, which can read the messages of logged-in users |
-| Theft of the database or a backup: only ciphertext, bcrypt hashes and encrypted private keys | Someone with access to server memory while users are logged in |
+| Theft of the database or a backup: only ciphertext, Argon2id hashes and encrypted private keys | Someone with access to server memory while users are logged in |
 | Tampering with stored messages (hash, signature and GCM tag are re-checked on every opening) | |
 | Forged, replayed or downgraded messages | |
 
@@ -276,7 +276,7 @@ This is listed as future work.
 
 | Data | Stored as |
 |---|---|
-| Passwords | bcrypt hash (salted, slow) |
+| Passwords | Argon2id hash (salted, slow, memory-hard) |
 | Private keys | AES-256-GCM ciphertext under a scrypt/PBKDF2-derived key |
 | Public keys, fingerprints | Plain (they are public by design) |
 | Messages | Full `EncryptedMessage`: ciphertext only |
@@ -295,8 +295,8 @@ This is listed as future work.
 | Impersonation | Attacker sends a message "from" Alice | RSA-PSS signature with Alice's private key | `InvalidSignatureError` |
 | Replay | Attacker re-sends a captured valid message | Unique `message_id` + timestamp window | `ReplayError`, `ExpiredMessageError` |
 | Key substitution | Attacker swaps in their own public key | Fingerprint comparison between users | User sees a different fingerprint |
-| Database theft | Attacker copies the database | bcrypt hashes, encrypted private keys, ciphertext-only messages | Nothing useful exposed |
-| Password guessing | Brute-force login | bcrypt (slow) + password policy | `AuthenticationError` |
+| Database theft | Attacker copies the database | Argon2id hashes, encrypted private keys, ciphertext-only messages | Nothing useful exposed |
+| Password guessing | Brute-force login | Argon2id (slow, memory-hard) + password policy + lockout | `AuthenticationError` |
 | User enumeration | Probe which usernames exist | Identical error for unknown user and wrong password | Not distinguishable |
 | Token forgery | Craft or extend a login token | HMAC-SHA-256 with server secret + expiry | `AuthenticationError` |
 | Nonce reuse | Same AES key + nonce used twice | Fresh session key and nonce per message | Prevented by design |
@@ -313,7 +313,7 @@ Out of scope and known limitations are listed in section 10 of the
 |---|---|---|
 | Language | Python 3.12 | Required by the project |
 | Crypto library | PyCryptodome | Used by the project skeleton; provides AES-GCM, RSA-OAEP/PSS, SHA-256, HMAC, HKDF, scrypt |
-| Password hashing | bcrypt | Salted and deliberately slow |
+| Password hashing | Argon2id (RFC 9106, argon2-cffi defaults) | Salted, deliberately slow and memory-hard; old bcrypt hashes are upgraded at login |
 | Web framework | FastAPI + Uvicorn | Async (WebSockets), automatic request validation with Pydantic, built-in API docs at `/docs` |
 | Data models | Pydantic v2 | One definition of the message format, shared by API and crypto |
 | Database | SQLite + SQLAlchemy | No server to install; enough for a demo |
@@ -373,17 +373,21 @@ They were checked against the code on 2026-12-14.
 
 ### 9.2 Implementation limitations
 
-<!-- PASSWORD HASHING ITEM: self-contained so it can be replaced if the algorithm changes
-     (e.g. bcrypt to Argon2id). Also update docs/report/07_discussion_and_conclusion.md. -->
-- **Password hashing: bcrypt, cost 12, 72-byte limit.** Passwords are hashed with bcrypt at
-  cost factor 12 (`BCRYPT_ROUNDS` in `auth_module.py`, about 0.25 s per hash). bcrypt reads
-  only the first 72 bytes of a password. The suite therefore **rejects** longer passwords
-  (`BCRYPT_MAX_BYTES`) instead of silently truncating them, and the registration form
-  shows the limit. Long passphrases, especially in non-Latin scripts (an Arabic letter
-  takes 2 bytes in UTF-8), can reach the limit sooner than users expect. bcrypt is also
-  not memory-hard, so GPU guessing is cheaper than with a memory-hard function.
-  *Mitigation:* Argon2id (memory-hard, no 72-byte limit), with rehash-on-login to
-  migrate existing users.
+<!-- PASSWORD HASHING ITEM: self-contained so it can be replaced if the algorithm changes.
+     Also update docs/report/07_discussion_and_conclusion.md. -->
+- **Password hashing: Argon2id, with a bcrypt migration.** Passwords are hashed with
+  Argon2id using argon2-cffi's defaults, RFC 9106's recommended low-memory profile
+  (time cost 3, 64 MiB, parallelism 4; `_password_hasher` in `auth_module.py`). There is
+  no 72-byte limit any more; passwords are capped at 256 characters
+  (`MAX_PASSWORD_LENGTH`) to bound the work per request. Accounts created earlier still
+  hold a bcrypt hash: `_verify_and_upgrade()` (used by login and by the key-rotation
+  password check) accepts it and replaces it with an Argon2id hash at the next correct
+  password. Remaining limitations: (1) an account that never logs in again keeps its
+  bcrypt hash; (2) checking a legacy bcrypt hash takes a different time than an Argon2id
+  check, which can reveal that an account is old (not whether a username exists: unknown
+  names are checked against an Argon2id dummy hash); (3) each check uses 64 MiB, so many
+  simultaneous logins cost memory. *Mitigation:* expire or force a reset of bcrypt
+  hashes after a deadline; rate-limit logins per client.
 - **Login token in the WebSocket URL.** Browsers cannot set headers on a WebSocket, so the
   chat connects to `wss://…/ws?token=…`. The suite's own logs are protected:
   `TokenRedactingFilter` removes the token from Uvicorn's log lines. However, any other
@@ -427,7 +431,7 @@ They were checked against the code on 2026-12-14.
 
 ### 9.3 Testing limitations
 
-- The backend has 622 automated tests (see `docs/test_results.md`). The frontend has no
+- The backend has 638 automated tests (see `docs/test_results.md`). The frontend has no
   automated unit tests. `backend/tests/test_end_to_end.py` is still a placeholder.
   Browser behaviour was checked by the Playwright script `scripts/take_screenshots.py` and
   by hand.

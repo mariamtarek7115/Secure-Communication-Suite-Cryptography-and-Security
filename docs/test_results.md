@@ -8,16 +8,17 @@ log of the run that produced them is `docs/report/figures/screenshot_run.md`.
 ## 1. Automated tests
 
 - **Run date:** 2026-12-14
-- **Branch:** `docs/test-results-and-figures` (main plus the crypto playground branch)
+- **Branch:** `Habiba2` (main plus the switch to Argon2id password hashing)
 - **Command:** `python -m pytest` from `backend/`, with `.\venv` activated
-- **Environment:** Windows 11, Python 3.12.2, pytest 9.2.0
-- **Result:** **622 passed**, 0 failed, 0 skipped, 0 errors, in 22.0 s (1 warning: a
-  deprecation notice from Starlette's test client, not from the suite)
+- **Environment:** Windows 11, Python 3.13.9, pytest 9.2.0, argon2-cffi 25.1.0
+- **Result:** **638 passed**, 0 failed, 0 skipped, 0 errors, in 31.9 s (2 warnings: a
+  deprecation notice from Starlette's test client, and the random temporary SECRET_KEY
+  used when no .env is present; neither comes from a failing test)
 
 | Test file | Module under test | Tests | Passed |
 |-----------|-------------------|------:|-------:|
 | `test_aes.py` | AES-256-GCM (block cipher) | 89 | 89 |
-| `test_auth.py` | Authentication: bcrypt, tokens, lockout | 39 | 39 |
+| `test_auth.py` | Authentication: Argon2id, bcrypt migration, tokens, lockout | 51 | 51 |
 | `test_communication.py` | Sending, reading, WebSocket, log redaction | 46 | 46 |
 | `test_dashboard.py` | Security dashboard and tampering demo | 25 | 25 |
 | `test_dashboard_counters.py` | Real-traffic counters and demo tally | 18 | 18 |
@@ -26,14 +27,14 @@ log of the run that produced them is `docs/report/figures/screenshot_run.md`.
 | `test_hybrid.py` | Hybrid encryption and the attack simulations | 72 | 72 |
 | `test_integrity.py` | Content hash and replay guard | 26 | 26 |
 | `test_key_management.py` | Key storage, key manager, key routes | 28 | 28 |
-| `test_key_rotation_password.py` | Wrong password on key rotation | 14 | 14 |
+| `test_key_rotation_password.py` | Key-rotation password check (new and legacy hashes) | 18 | 18 |
 | `test_message_details.py` | Message details panel (sender and recipient) | 38 | 38 |
 | `test_playground_crypto_routes.py` | Playground: SHA-256, HMAC, RSA, benchmark | 68 | 68 |
 | `test_playground_routes.py` | Playground: AES and HKDF | 60 | 60 |
 | `test_rsa.py` | RSA-2048 OAEP and PSS (public key) | 41 | 41 |
 | `test_security_log.py` | Security event log | 16 | 16 |
 | `test_end_to_end.py` | Placeholder (docstring only, no tests yet) | 0 | 0 |
-| **Total** | | **622** | **622** |
+| **Total** | | **638** | **638** |
 
 The browser-level end-to-end behaviour is covered by the manual and scripted tests in
 section 2, so `test_end_to_end.py` is still empty.
@@ -77,7 +78,7 @@ capture (`scripts/capture_traffic.py`).
 |----|------|-------|----------|--------|--------|--------|----------|
 | E-01a | Registration | Type the username `al!` | Rule shown, "Create account" disabled | Rule "3-32 characters: letters, digits, "_", "." or "-"." shown; button disabled | Pass | Script | `register_invalid_username.png` |
 | E-01b | Registration | Register `alice` with a valid password | "Account created" with the key fingerprint | Shown, with the RSA-2048 fingerprint | Pass | Script | `register_account_created.png` |
-| E-01c | Registration | Password rules: under 8 characters, no letter, no digit, over 72 bytes; duplicate username | Rejected | Rejected by the form and by the API | Pass | pytest (`test_auth.py`) | `register_invalid_username.png` (rules list) |
+| E-01c | Registration | Password rules: under 8 characters, no letter, no digit, over 256 characters; duplicate username | Rejected | Rejected by the form and by the API | Pass | pytest (`test_auth.py`) | `register_invalid_username.png` (rules list) |
 | E-02a | Login | Wrong password for `alice`; then log in as an unknown user | The same message for both | Both: "Invalid credentials." | Pass | Script | `login_wrong_password.png` |
 | E-02b | Login | After a failed login | Password field cleared | Cleared | Pass | Script | `login_wrong_password.png` |
 | E-02c | Lockout | Wrong password for `dave` repeatedly | Locked after 5 failures in 15 minutes, for 5 minutes | "Too many failed login attempts. Try again in 300 seconds." | Pass | Script | `login_lockout.png` |
@@ -136,7 +137,7 @@ above.
 | **Public key**: key exchange and digital signatures | RSA-2048: OAEP-SHA256 wraps the session key (for the recipient and the sender), PSS-SHA256 signs the message | `test_rsa.py`, `test_hybrid.py`, `test_playground_crypto_routes.py` | E-07, E-09b, E-14, E-15e | `playground_rsa.png`, `details_sender_copy.png` |
 | **Hashing**: integrity | A SHA-256 content hash, checked first; HMAC-SHA-256 for tokens; HKDF in the playground | `test_hashing.py`, `test_integrity.py`, `test_playground_crypto_routes.py` | E-09c, E-15b, E-15c, E-15d | `details_tampered_rejected.png`, `playground_sha256_avalanche.png`, `playground_hmac_verify.png`, `playground_hkdf_deterministic.png` |
 | **Key management**: generation, storage, rotation | Key pair made at registration; private key encrypted with scrypt plus AES-GCM; unlocked in memory at login; rotation keeps old keys for old messages | `test_key_management.py`, `test_key_rotation_password.py` | E-01b, E-10, E-11, E-12 | `register_account_created.png`, `keys_before_rotation.png`, `keys_after_rotation.png`, `keys_rotate_wrong_password.png`, `chat_verify_fingerprint.png` |
-| **Authentication**: users and sessions | bcrypt passwords; HMAC-signed tokens with expiry and revocation; lockout; the same error for an unknown user and a wrong password; protected routes | `test_auth.py`, `test_key_rotation_password.py`, `test_dashboard_counters.py` | E-01, E-02, E-03, E-08 | `register_invalid_username.png`, `login_wrong_password.png`, `login_lockout.png`, `details_third_user_404.png` |
+| **Authentication**: users and sessions | Argon2id passwords (old bcrypt hashes upgraded at login); HMAC-signed tokens with expiry and revocation; lockout; the same error for an unknown user and a wrong password; protected routes | `test_auth.py`, `test_key_rotation_password.py`, `test_dashboard_counters.py` | E-01, E-02, E-03, E-08 | `register_invalid_username.png`, `login_wrong_password.png`, `login_lockout.png`, `details_third_user_404.png` |
 | **Internet services**: secure transport | HTTPS and WSS with local certificates; WebSocket origin check; token redacted from logs | `test_communication.py` (WebSocket, origin, log redaction) | E-04, E-16, E-17 | `chat_alice_after_reload.png`; `docs/traffic_capture/results.md` |
 | Objective: prevent replay | Timestamp window of 5 minutes; unique message ID (UNIQUE in the database) | `test_integrity.py`, `test_hybrid.py` (replay, concurrent replay) | E-14 | `dashboard_all_attacks.png` |
 | Objective: reject downgrades | Only protocol versions 1 and 2 and the listed algorithms are accepted | `test_hybrid.py` (TestDowngrade) | E-09 (version step) | `details_recipient_all_passed.png` |

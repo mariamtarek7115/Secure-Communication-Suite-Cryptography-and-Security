@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import { Alert, Badge, Button, Card, Fingerprint, Input, KeyIcon, ShieldIcon, Spinner } from '../components'
 import { useAuth } from '../context/AuthContext'
+import useLockoutCountdown from '../hooks/useLockoutCountdown'
 import { api } from '../services/api'
 
 export default function KeysPage() {
@@ -14,6 +15,7 @@ export default function KeysPage() {
   const [rotating, setRotating] = useState(false)
   const [rotateError, setRotateError] = useState('')
   const [rotated, setRotated] = useState('')
+  const lockout = useLockoutCountdown() // live "Try again in N seconds" after too many failures
 
   // Load the user's active public key when the page opens.
   useEffect(() => {
@@ -28,13 +30,14 @@ export default function KeysPage() {
     event.preventDefault()
     setRotateError('')
     setRotated('')
+    lockout.clear()
     setRotating(true)
     try {
       const data = await api.rotateKeys(password)
       setKey(data)
       setRotated('New key pair created. Share your new fingerprint with your contacts.')
     } catch (e) {
-      setRotateError(e.message)
+      if (!lockout.start(e)) setRotateError(e.message)
     } finally {
       setPassword('')
       setRotating(false)
@@ -74,7 +77,8 @@ export default function KeysPage() {
           the new private key on the server.
         </p>
         <Alert type="success">{rotated}</Alert>
-        <Alert type="error">{rotateError}</Alert>
+        <Alert type="error">{lockout.message || rotateError}</Alert>
+        <Alert type="info">{lockout.ended && 'You can try again now.'}</Alert>
         <form onSubmit={onRotate} className="form keys-rotate-form" noValidate>
           <Input
             label="Current password"
@@ -84,7 +88,7 @@ export default function KeysPage() {
             autoComplete="current-password"
             required
           />
-          <Button type="submit" variant="secondary" loading={rotating} disabled={!password}>
+          <Button type="submit" variant="secondary" loading={rotating} disabled={!password || lockout.locked}>
             Rotate keys
           </Button>
         </form>

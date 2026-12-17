@@ -28,7 +28,7 @@ TARGET: 3 to 4 pages.
 
 <!-- Criteria: standardized (NIST/IETF), current recommendations, library support,
      performance. Resulting choices: AES-256-GCM, RSA-2048 OAEP/PSS, SHA-256,
-     HKDF, bcrypt, scrypt/PBKDF2, TLS. Why a vetted library (PyCryptodome) instead of
+     HKDF, Argon2id, scrypt/PBKDF2, TLS. Why a vetted library (PyCryptodome) instead of
      implementing primitives from scratch. -->
 
 ## Implementation Approach
