@@ -47,6 +47,7 @@ from app.database.models import User
 from app.exceptions import (
     AuthenticationError,
     CurrentPasswordError,
+    SecureSuiteError,
     UserExistsError,
     WeakPasswordError,
 )
@@ -219,22 +220,36 @@ def _record_key(username: str) -> str:
     return hashing_module.hmac_sha256(_record_key_secret, name.encode("utf-8")).hex()
 
 
-def _lockout_message(username: str) -> str | None:
-    """The lockout message if the account is currently locked, else None."""
+def _lockout_seconds(username: str) -> int:
+    """Seconds until the account's lock ends (rounded up), or 0 if it is not locked."""
     now = time.monotonic()
     with _login_lock:
         record = _login_records.get(_record_key(username))
         if record is not None and record.locked_until > now:
-            remaining = int(record.locked_until - now) + 1
-            return f"Too many failed login attempts. Try again in {remaining} seconds."
-    return None
+            return int(record.locked_until - now) + 1
+    return 0
+
+
+def _lockout_error(error_class: type[SecureSuiteError], username: str) -> SecureSuiteError | None:
+    """The error to raise if the account is locked, else None.
+
+    The error carries retry_after (seconds): main.py sends it as the standard
+    Retry-After header, so the frontend can count down to the end of the lock
+    without reading the message text.
+    """
+    remaining = _lockout_seconds(username)
+    if not remaining:
+        return None
+    error = error_class(f"Too many failed login attempts. Try again in {remaining} seconds.")
+    error.retry_after = remaining
+    return error
 
 
 def _check_not_locked(username: str) -> None:
     """Raise AuthenticationError if the account is currently locked."""
-    message = _lockout_message(username)
-    if message:
-        raise AuthenticationError(message)
+    error = _lockout_error(AuthenticationError, username)
+    if error:
+        raise error
 
 
 def _record_failure(username: str) -> None:
@@ -357,10 +372,10 @@ def verify_current_password(db: Session, username: str, password: str, *, action
     valid, so the user must stay logged in). The password is never recorded.
     """
     user = get_user(db, username) if isinstance(username, str) else None
-    lockout = _lockout_message(username)
+    lockout = _lockout_error(CurrentPasswordError, username)
     if lockout:
         _report_login_failure(user, f"Attempt during lockout ({action})")
-        raise CurrentPasswordError(lockout)
+        raise lockout
     if user is None or not _verify_and_upgrade(db, user, password):
         _record_failure(username)
         _report_login_failure(user, f"Wrong password ({action})")

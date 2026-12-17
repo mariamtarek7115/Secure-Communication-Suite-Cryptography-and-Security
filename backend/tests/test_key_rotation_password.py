@@ -302,6 +302,15 @@ class TestLockout:
         assert login_detail.startswith(prefix) and rotate_detail.startswith(prefix)
         assert login_detail.endswith(" seconds.") and rotate_detail.endswith(" seconds.")
 
+    def test_rotate_lockout_sends_retry_after(self, client, alice):
+        for _ in range(auth_module.MAX_FAILED_ATTEMPTS):
+            rotate(client, alice, WRONG_PASSWORD)
+        response = rotate(client, alice, PASSWORD)
+        assert response.status_code == 403
+        seconds = int(response.headers["Retry-After"])
+        assert 0 < seconds <= auth_module.LOCKOUT_SECONDS
+        assert f"Try again in {seconds} seconds." in response.json()["detail"]
+
 
 # ---------------------------------------------------------------------------
 # Verified password, but the stored key will not decrypt: 500, not a failed login

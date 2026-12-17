@@ -509,6 +509,20 @@ def test_api_login_wrong_password(client, fake_keys):
     assert response.status_code == 401
     assert response.json()["detail"] == "Invalid credentials."
     assert fake_keys.unlocked == []
+    assert "Retry-After" not in response.headers   # only a lockout sends it
+
+
+def test_api_lockout_sends_retry_after(client, fake_keys):
+    """The lockout response carries Retry-After (seconds left), the same number as in
+    the message, so the frontend can count down to the end of the lock."""
+    client.post("/api/auth/register", json={"username": "mariam", "password": PASSWORD})
+    for _ in range(auth_module.MAX_FAILED_ATTEMPTS):
+        client.post("/api/auth/login", json={"username": "mariam", "password": WRONG_PASSWORD})
+    response = client.post("/api/auth/login", json={"username": "mariam", "password": PASSWORD})
+    assert response.status_code == 401
+    seconds = int(response.headers["Retry-After"])
+    assert 0 < seconds <= auth_module.LOCKOUT_SECONDS
+    assert response.json()["detail"] == f"Too many failed login attempts. Try again in {seconds} seconds."
 
 
 def test_api_protected_route_needs_token(client, fake_keys):

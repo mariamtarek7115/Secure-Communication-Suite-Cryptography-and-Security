@@ -75,7 +75,9 @@ def _register_exception_handlers(app: FastAPI) -> None:
     async def handle_secure_suite_error(request: Request, exc: SecureSuiteError) -> JSONResponse:
         # Log the error type only: messages could still contain user data.
         logger.info("%s on %s %s", type(exc).__name__, request.method, request.url.path)
-        headers = {"WWW-Authenticate": "Bearer"} if isinstance(exc, AuthenticationError) else None
+        headers = {"WWW-Authenticate": "Bearer"} if isinstance(exc, AuthenticationError) else {}
+        if exc.retry_after:
+            headers["Retry-After"] = str(exc.retry_after)   # lockout: seconds until it ends
         return JSONResponse(
             status_code=exc.http_status,
             content={"detail": exc.message, "error": type(exc).__name__},

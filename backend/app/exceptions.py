@@ -16,6 +16,7 @@ class SecureSuiteError(Exception):
 
     http_status: int = 500
     default_message: str = "An internal error occurred."
+    retry_after: int | None = None   # seconds; sent as the Retry-After header (lockout)
 
     def __init__(self, message: str | None = None) -> None:
         super().__init__(message or self.default_message)
